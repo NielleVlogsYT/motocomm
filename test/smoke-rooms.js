@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 process.env.PORT = '3443';
+process.env.REJOIN_GRACE_MS = '400'; // short grace window so expiry tests run fast
 require('../server.js');
 
 const URL = 'https://localhost:3443';
@@ -90,6 +91,71 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const hc = await hostChange;
   ok(hc.newHostId === riders[0].id, 'host promotion goes to longest-standing member');
   ok(hc.members.every((m) => m.isHost === (m.id === hc.newHostId)), 'member list flags exactly one host');
+
+  console.log('— screen-off rejoin (grace seat) —');
+  const ghost = connect();
+  const ghostCreate = await emit(ghost, 'room:create', { name: 'Ghost' });
+  ok(ghostCreate.ok && typeof ghostCreate.rejoinToken === 'string', 'create returns a rejoin token');
+  const mate = connect();
+  const mateJoin = await emit(mate, 'room:join', { code: ghostCreate.code, name: 'Mate' });
+  ok(mateJoin.ok && typeof mateJoin.rejoinToken === 'string', 'join returns a rejoin token');
+  ghost.emit('voice:state', { online: true }); // no ack handler server-side
+  await sleep(60);
+  const backEvt = waitFor(mate, 'room:member-rejoined', 2000);
+  ghost.disconnect(); // "screen off" — socket dies, seat is held for the grace window
+  await sleep(60);
+  const ghost2 = connect();
+  const rejoinRes = await emit(ghost2, 'room:rejoin', { code: ghostCreate.code, token: ghostCreate.rejoinToken });
+  ok(rejoinRes.ok && rejoinRes.resumed === true, 'fast rejoin rebinds the held seat (resumed)');
+  ok(rejoinRes.hostId === ghost2.id, 'host status survives the rebind');
+  ok(rejoinRes.members.length === 2 && rejoinRes.members.some((m) => m.name === 'Ghost' && m.online), 'seat kept name and live state');
+  const back = await backEvt;
+  ok(back.oldId === ghostCreate.selfId && back.id === ghost2.id && back.online === true, 'room told others the rider is back (oldId -> new id)');
+
+  console.log('— rejoin grace expiry —');
+  const wisp = connect();
+  const wispCreate = await emit(wisp, 'room:create', { name: 'Wisp' });
+  wisp.disconnect();
+  await sleep(650); // 400 ms grace + buffer
+  const probe = connect();
+  const probeJoin = await emit(probe, 'room:join', { code: wispCreate.code, name: 'Probe' });
+  ok(probeJoin.ok === false, 'expired seat is reaped and the empty room closes');
+
+  const lateHost = connect();
+  const lateCreate = await emit(lateHost, 'room:create', { name: 'Host-L' });
+  const lateMate = connect();
+  const lateMateJoin = await emit(lateMate, 'room:join', { code: lateCreate.code, name: 'Mate-L' });
+  const lateLeft = waitFor(lateHost, 'room:member-left', 2000);
+  lateMate.disconnect();
+  await sleep(650);
+  const leftEvt = await lateLeft;
+  ok(leftEvt.id === lateMateJoin.selfId, 'expired seat broadcasts member-left after the grace window');
+
+  const lateMate2 = connect();
+  const lateRejoin = await emit(lateMate2, 'room:rejoin', { code: lateCreate.code, token: lateMateJoin.rejoinToken, name: 'Mate-L' });
+  ok(lateRejoin.ok && lateRejoin.resumed === false, 'rejoin after expiry falls back to a fresh join');
+  ok(lateRejoin.members.length === 2 && typeof lateRejoin.rejoinToken === 'string', 'fresh rejoin occupies a slot with a new token');
+
+  console.log('— kicked rider cannot use rejoin —');
+  const kHost = connect();
+  const kCreate = await emit(kHost, 'room:create', { name: 'KH' });
+  const kVictim = connect();
+  const kJoin = await emit(kVictim, 'room:join', { code: kCreate.code, name: 'KV' });
+  await emit(kHost, 'host:kick', { target: kJoin.selfId });
+  const kRejoin = await emit(kVictim, 'room:rejoin', { code: kCreate.code, token: kJoin.rejoinToken, name: 'KV' });
+  ok(kRejoin.ok === false && /removed/i.test(kRejoin.reason), 'kicked token is rejected');
+  kVictim.disconnect();
+
+  console.log('— kicking a ghost seat (socket already dead, grace window) —');
+  const gHost = connect();
+  const gCreate = await emit(gHost, 'room:create', { name: 'GH' });
+  const gGhost = connect();
+  const gJoin = await emit(gGhost, 'room:join', { code: gCreate.code, name: 'GG' });
+  gGhost.disconnect(); // socket dead, seat still held
+  const gKick = await emit(gHost, 'host:kick', { target: gJoin.selfId });
+  ok(gKick.ok === true, 'host can kick a grace-held ghost seat without crashing');
+  const gAfter = await emit(gHost, 'room:rejoin', { code: gCreate.code, token: gJoin.rejoinToken, name: 'GG' });
+  ok(gAfter.ok === false, 'ghost token is dead too (cannot rebind after being kicked)');
 
   console.log('— end room —');
   const endedPromise = waitFor(riders[0], 'room:ended');
