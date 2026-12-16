@@ -1,0 +1,366 @@
+/* ==========================================================
+   MotoComm — styles.css
+   Single stylesheet for lobby + room. Served from /public.
+   Sections:
+     1. Offline fonts      5. Lobby              9. Speedo
+     2. Design tokens      6. Room topbar       10. Music player
+     3. Base + a11y        7. Voice card        11. Sliders
+     4. Phosphor icons     8. Riders card       12. Confirm modal
+   ========================================================== */
+
+/* ============ 1. OFFLINE FONTS ============ */
+@font-face {
+    font-family: 'Poppins';
+    src: url('/fonts/poppins-400.woff2') format('woff2');
+    font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: 'Poppins';
+    src: url('/fonts/poppins-600.woff2') format('woff2');
+    font-weight: 600; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: 'Poppins';
+    src: url('/fonts/poppins-800.woff2') format('woff2');
+    font-weight: 800; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: 'Phosphor';
+    src: url('/fonts/phosphor-regular.woff2') format('woff2');
+    font-weight: 400; font-style: normal; font-display: block;
+}
+
+/* ============ 2. DESIGN TOKENS ============ */
+:root {
+    --bg: #0e1116;
+    --bg-elevated: #141920;
+    --card-bg: rgba(255, 255, 255, 0.055);
+    --card-border: rgba(255, 255, 255, 0.14);
+    --card-border-strong: rgba(255, 255, 255, 0.24);
+    --text-main: #f5f7fa;      /* 15:1 on bg */
+    --text-muted: #aab5c1;     /* 8:1 on bg */
+    --accent: #1db954;         /* brand green */
+    --accent-text: #3fd98c;    /* 8:1 on bg, for text/icons on dark */
+    --accent-ink: #06130a;     /* text on green fills */
+    --danger: #dc2626;         /* white text = 4.8:1 */
+    --danger-text: #f87171;    /* 6.4:1 on bg */
+    --focus: #ffffff;
+    --radius: 16px;
+    --tap: 48px;               /* minimum touch target */
+}
+
+/* ============ 3. BASE + A11Y ============ */
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Poppins', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+html { font-size: 16px; }
+body {
+    min-height: 100vh;
+    background-color: var(--bg);
+    color: var(--text-main);
+    /* subtle fixed aurora so the glass cards have something to blur —
+       one hue family, no purple/blue gradient wash */
+    background-image:
+        radial-gradient(38rem 38rem at 115% -10%, rgba(29, 185, 84, 0.14), transparent 60%),
+        radial-gradient(30rem 30rem at -15% 108%, rgba(29, 185, 84, 0.10), transparent 60%);
+    background-attachment: fixed;
+    padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; align-items: center;
+    -webkit-font-smoothing: antialiased;
+}
+
+.container { width: 100%; max-width: 460px; display: flex; flex-direction: column; gap: 16px; }
+@media (min-width: 760px) { .container { max-width: 720px; } }
+
+/* ============ A11Y HELPERS ============ */
+.sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.skip-link {
+    position: absolute; left: -9999px; top: 0;
+    background: var(--accent); color: var(--accent-ink);
+    padding: 12px 20px; border-radius: 0 0 12px 0; font-weight: 600; z-index: 100;
+}
+.skip-link:focus { left: 0; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+button, input, select { font-size: 1rem; }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* ============ 4. PHOSPHOR ICONS (offline) ============ */
+.ph {
+    font-family: 'Phosphor'; font-weight: 400; font-style: normal;
+    line-height: 1; display: inline-block; speak: never;
+    -webkit-font-smoothing: antialiased; text-rendering: auto;
+}
+.ph-microphone::before { content: "\e326"; }
+.ph-microphone-slash::before { content: "\e328"; }
+.ph-speaker-high::before { content: "\e44a"; }
+.ph-play::before { content: "\e3d0"; }
+.ph-pause::before { content: "\e39e"; }
+.ph-skip-back::before { content: "\e5a4"; }
+.ph-skip-forward::before { content: "\e5a6"; }
+.ph-users-three::before { content: "\e68e"; }
+.ph-crown-simple::before { content: "\e616"; }
+.ph-lock-simple::before { content: "\e308"; }
+.ph-lock-open::before { content: "\e306"; }
+.ph-sign-out::before { content: "\e42a"; }
+.ph-x::before { content: "\e4f6"; }
+.ph-music-notes::before { content: "\e340"; }
+.ph-gauge::before { content: "\e628"; }
+.ph-copy::before { content: "\e1ca"; }
+.ph-plus::before { content: "\e3d4"; }
+.ph-wifi-high::before { content: "\e4ea"; }
+.ph-check::before { content: "\e182"; }
+.ph-prohibit::before { content: "\e3de"; }
+.ph-broadcast::before { content: "\e0f2"; }
+.ph-power::before { content: "\e3da"; }
+
+/* ============ TYPO ============ */
+h1 { font-size: 1.9rem; font-weight: 800; letter-spacing: -0.5px; }
+h1 span { color: var(--accent-text); }
+h2 { font-size: 1rem; font-weight: 600; display: flex; align-items: center; gap: 8px; color: var(--text-main); }
+h2 .ph { color: var(--accent-text); font-size: 1.25rem; }
+
+.tagline { color: var(--text-muted); font-size: 0.85rem; margin-top: 2px; }
+.net-hint {
+    display: flex; align-items: flex-start; gap: 8px;
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 12px 14px;
+    color: var(--text-muted); font-size: 0.85rem; line-height: 1.5;
+}
+.net-hint .ph { color: var(--accent-text); font-size: 1.2rem; margin-top: 1px; }
+.net-hint b { color: var(--text-main); font-weight: 600; }
+
+/* ============ BENTO GRID ============ */
+.bento { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
+@media (min-width: 760px) {
+    .bento { grid-template-columns: 1fr 1fr; }
+    .bento > .span-2 { grid-column: span 2; }
+}
+.card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    padding: 18px;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    display: flex; flex-direction: column; gap: 12px;
+}
+
+/* ============ FORMS & BUTTONS ============ */
+label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); letter-spacing: 0.4px; }
+input[type="text"] {
+    width: 100%; min-height: var(--tap);
+    background: var(--bg-elevated); color: var(--text-main);
+    border: 1px solid var(--card-border); border-radius: 12px;
+    padding: 12px 14px;
+}
+input[type="text"]::placeholder { color: #6b7683; }
+.code-input {
+    font-size: 1.75rem; font-weight: 800; letter-spacing: 0.55em; text-transform: uppercase;
+    text-align: center; font-variant-numeric: tabular-nums;
+}
+
+.btn {
+    min-height: var(--tap); border-radius: 12px;
+    border: 1px solid var(--card-border-strong);
+    background: var(--card-bg); color: var(--text-main);
+    font-weight: 600; font-size: 0.95rem; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+    padding: 12px 18px; transition: transform 0.15s ease, background 0.2s ease;
+}
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn-xl { min-height: 60px; font-size: 1.05rem; font-weight: 800; letter-spacing: 0.3px; width: 100%; }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+.btn-ghost-danger { background: transparent; border-color: rgba(220, 38, 38, 0.55); color: var(--danger-text); }
+.btn-ghost-danger:hover { background: rgba(220, 38, 38, 0.12); }
+.btn-sm { min-height: 40px; padding: 8px 12px; font-size: 0.85rem; }
+
+.status-line { text-align: center; font-size: 0.9rem; color: var(--text-muted); min-height: 1.4em; font-weight: 600; }
+/* Modifier: must come after .status-line to override its muted color */
+.status-error { color: var(--danger-text); }
+
+/* ============ 5. LOBBY ============ */
+.app-header { text-align: center; padding: 14px 0 4px; }
+.lobby-cols { display: grid; grid-template-columns: 1fr; gap: 16px; }
+@media (min-width: 760px) { .lobby-cols { grid-template-columns: 1fr 1fr; } }
+.divider-or { text-align: center; color: var(--text-muted); font-size: 0.8rem; font-weight: 600; letter-spacing: 1px; }
+
+/* ============ 6. ROOM TOPBAR ============ */
+.room-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.code-chip {
+    display: inline-flex; align-items: center; gap: 10px;
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-radius: 999px; padding: 8px 8px 8px 18px;
+}
+.code-chip .code-label { font-size: 0.75rem; color: var(--text-muted); font-weight: 600; letter-spacing: 0.5px; }
+.code-chip .code-value { font-size: 1.3rem; font-weight: 800; letter-spacing: 0.25em; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.icon-btn {
+    width: 40px; height: 40px; border-radius: 50%;
+    border: 1px solid var(--card-border-strong); background: transparent; color: var(--text-main);
+    font-size: 1.1rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.lock-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(220, 38, 38, 0.14); border: 1px solid rgba(220, 38, 38, 0.5);
+    color: var(--danger-text); border-radius: 999px; padding: 8px 14px;
+    font-size: 0.8rem; font-weight: 600;
+}
+.room-topbar .room-topbar-leave { margin-left: auto; }
+
+/* ============ 7. VOICE CARD ============ */
+.card-voice { align-items: center; text-align: center; }
+.voice-btn {
+    width: 172px; height: 172px; border-radius: 50%;
+    background: transparent; cursor: pointer;
+    border: 8px solid var(--accent);
+    color: var(--accent-text);
+    display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px;
+    transition: all 0.25s ease;
+}
+.voice-btn .ph { font-size: 3.4rem; }
+.voice-btn .voice-label { font-size: 0.95rem; font-weight: 800; letter-spacing: 0.5px; }
+.voice-btn:active { transform: scale(0.96); }
+.voice-btn[aria-pressed="true"] { border-color: var(--danger); color: var(--danger-text); }
+.voice-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+/* Centered card shrinks flex children — stretch the level sliders back to full width */
+.card-voice .slider-row { width: 100%; }
+
+/* ============ 8. RIDERS CARD ============ */
+.rider-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.rider-row {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--bg-elevated); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 10px 12px; min-height: 56px;
+}
+.avatar {
+    width: 40px; height: 40px; border-radius: 50%; flex: none;
+    background: rgba(29, 185, 84, 0.18); border: 1px solid rgba(29, 185, 84, 0.5);
+    color: var(--accent-text); font-weight: 800; font-size: 1.05rem;
+    display: flex; align-items: center; justify-content: center;
+}
+.rider-name { font-weight: 600; font-size: 0.95rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rider-badges { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 0.72rem; font-weight: 600; letter-spacing: 0.4px;
+    border-radius: 999px; padding: 4px 10px;
+    border: 1px solid var(--card-border-strong); color: var(--text-muted);
+}
+.badge .ph { font-size: 0.9rem; }
+.badge-host { color: #ffd166; border-color: rgba(255, 209, 102, 0.5); }
+.badge-you { color: var(--accent-text); border-color: rgba(29, 185, 84, 0.5); }
+.badge-live { color: var(--accent-text); border-color: rgba(29, 185, 84, 0.5); }
+.badge-standby { color: var(--text-muted); }
+.kick-btn {
+    width: 40px; height: 40px; border-radius: 50%; flex: none;
+    border: 1px solid rgba(220, 38, 38, 0.55); background: transparent;
+    color: var(--danger-text); font-size: 1rem; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+}
+.kick-btn:hover { background: rgba(220, 38, 38, 0.14); }
+.host-controls { display: flex; gap: 10px; flex-wrap: wrap; }
+.host-controls .btn { flex: 1; }
+
+/* Per-rider music level — listener-side mix control (drops below the name row) */
+.rider-music {
+    width: 100%;
+    display: flex; align-items: center; gap: 10px;
+    padding-top: 2px;
+}
+.rider-music-label {
+    flex: none;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 0.78rem; font-weight: 700; letter-spacing: 0.4px;
+    color: var(--text-muted);
+}
+.rider-music-label .ph { font-size: 1rem; color: var(--accent-text); }
+.rider-music-slider { flex: 1; min-width: 0; }
+.rider-music-val {
+    flex: none; min-width: 42px; text-align: right;
+    font-size: 0.78rem; font-weight: 600; color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ============ 9. SPEEDO ============ */
+.card-speed { align-items: center; }
+.speed-value { font-size: 4rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.speed-unit { font-size: 0.8rem; font-weight: 600; color: var(--accent-text); letter-spacing: 2px; display: flex; align-items: center; gap: 6px; }
+
+/* ============ 10. MUSIC ============ */
+.file-loaders { display: flex; gap: 10px; }
+input[type="file"] { display: none; }
+.file-label {
+    flex: 1; min-height: var(--tap);
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    border: 1px dashed var(--card-border-strong); border-radius: 12px;
+    cursor: pointer; font-size: 0.85rem; font-weight: 600; color: var(--text-muted);
+    transition: color 0.2s, border-color 0.2s; text-align: center; padding: 10px;
+}
+.file-label:hover { color: var(--text-main); border-color: var(--text-muted); }
+select {
+    width: 100%; min-height: var(--tap); padding: 10px;
+    background: var(--bg-elevated); color: var(--text-main);
+    border: 1px solid var(--card-border); border-radius: 12px; display: none; font-size: 0.85rem;
+}
+.track-info { display: flex; align-items: center; gap: 12px; }
+.album-art {
+    width: 54px; height: 54px; border-radius: 10px; flex: none;
+    background: rgba(29, 185, 84, 0.15); border: 1px solid rgba(29, 185, 84, 0.45);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--accent-text); font-size: 1.5rem;
+}
+.track-details { flex: 1; overflow: hidden; }
+.track-name { font-size: 0.95rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-artist { font-size: 0.78rem; color: var(--text-muted); }
+.media-controls { display: flex; align-items: center; justify-content: center; gap: 16px; }
+.ctrl-btn {
+    width: 48px; height: 48px; border-radius: 50%;
+    border: none; background: transparent; color: var(--text-main);
+    font-size: 1.4rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.ctrl-btn:disabled { color: #4c5661; cursor: not-allowed; }
+.play-btn { width: 56px; height: 56px; background: var(--accent); color: var(--accent-ink); font-size: 1.5rem; }
+.progress-container { display: flex; align-items: center; gap: 10px; font-size: 0.78rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* Hidden <audio> element that powers playback + mixing */
+.local-audio { display: none; }
+
+/* ============ 11. SLIDERS (glove-friendly) ============ */
+.slider-row { display: flex; flex-direction: column; gap: 6px; }
+.slider-label { font-size: 0.82rem; font-weight: 600; display: flex; justify-content: space-between; }
+.slider-label output { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+input[type="range"] {
+    width: 100%; height: 34px; -webkit-appearance: none; appearance: none;
+    background: transparent; cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track { height: 8px; background: #39434e; border-radius: 5px; }
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%;
+    background: var(--accent); border: 3px solid var(--bg); margin-top: -9px;
+}
+input[type="range"]:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--focus); outline-offset: 2px; }
+input[type="range"]::-moz-range-track { height: 8px; background: #39434e; border-radius: 5px; }
+input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); border: 3px solid var(--bg); }
+
+/* ============ 12. CONFIRM MODAL ============ */
+.overlay {
+    position: fixed; inset: 0; z-index: 50;
+    background: rgba(6, 8, 11, 0.72);
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.overlay[hidden] { display: none; }
+.modal {
+    width: 100%; max-width: 380px;
+    background: var(--bg-elevated); border: 1px solid var(--card-border-strong);
+    border-radius: var(--radius); padding: 22px;
+    display: flex; flex-direction: column; gap: 12px;
+}
+.modal h2 { font-size: 1.1rem; font-weight: 800; }
+.modal p { color: var(--text-muted); font-size: 0.9rem; line-height: 1.55; }
+.modal p b { color: var(--text-main); }
+.modal-actions { display: flex; gap: 10px; margin-top: 6px; }
+.modal-actions .btn { flex: 1; }

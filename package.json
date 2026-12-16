@@ -1,8 +1,19 @@
 {
+  "name": "motocomm",
+  "version": "1.1.0",
+  "description": "Offline-first motorcycle group intercom over a local WiFi hotspot — room-based WebRTC mesh (create/join by 4-letter code) with Socket.io signaling.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "certs": "node generate-certs.js",
+    "test": "node test/smoke-rooms.js"
+  },
   "dependencies": {
     "express": "^5.2.1",
-    "openssl": "^2.0.0",
     "selfsigned": "^5.5.0",
     "socket.io": "^4.8.3"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }
