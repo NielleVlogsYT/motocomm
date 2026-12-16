@@ -101,8 +101,8 @@
                         <input type="range" id="micGain" min="0" max="2" step="0.1" value="1" aria-label="Microphone level">
                     </div>
                     <div class="slider-row">
-                        <label for="musicVolume">Music level <output id="musicVolVal" for="musicVolume">100%</output></label>
-                        <input type="range" id="musicVolume" min="0" max="1" step="0.05" value="1" aria-label="Music level">
+                        <label for="musicVolume">Your music level <output id="musicVolVal" for="musicVolume">100%</output></label>
+                        <input type="range" id="musicVolume" min="0" max="1" step="0.05" value="1" aria-label="Your music level">
                     </div>
                 </div>
 
@@ -190,10 +190,39 @@
         online: false, muted: false,
         members: new Map(),          // id -> {name, online, isHost}
         peers: new Map(),            // id -> peer wrapper (perfect negotiation)
+        musicLevels: loadMusicLevels(), // rider name -> level I hear their music at (0..1)
     };
 
     const $ = (id) => document.getElementById(id);
     const socket = io();
+
+    // ======================================================
+    // PER-RIDER MUSIC LEVELS (listener-side, remembered by name)
+    // Each rider controls how loud EVERY other rider's music plays on
+    // their own device; voice is never affected. Persisted in
+    // localStorage so a regular co-rider keeps their preferred level.
+    // ======================================================
+    const MUSIC_LEVELS_KEY = 'motocomm.peerMusicLevels';
+    function loadMusicLevels() {
+        try { return JSON.parse(localStorage.getItem(MUSIC_LEVELS_KEY)) || {}; }
+        catch { return {}; }
+    }
+    function saveMusicLevels() {
+        try { localStorage.setItem(MUSIC_LEVELS_KEY, JSON.stringify(state.musicLevels)); } catch { /* private mode: session-only */ }
+    }
+    function peerMusicLevel(name) {
+        const v = state.musicLevels[name];
+        return (typeof v === 'number' && v >= 0 && v <= 1) ? v : 1;
+    }
+    function applyMusicLevel(name, level) {
+        state.musicLevels[name] = level;
+        saveMusicLevels();
+        for (const [id, w] of state.peers) {
+            if (w.musicGain && (state.members.get(id) || {}).name === name) {
+                w.musicGain.gain.value = level;
+            }
+        }
+    }
 
     // ======================================================
     // CONFIRM MODAL (destructive actions) — focus-trapped dialog
@@ -333,12 +362,9 @@
         // I'm live and a rider joined: open the audio path immediately so they
         // hear the intercom while on standby (they answer recvonly). Without
         // this, a late joiner has no peer at all until they tap GO LIVE.
-        if (state.online && mixedDestNode && !state.peers.has(id)) {
+        if (state.online && micDestNode && !state.peers.has(id)) {
             const w = getPeer(id);
-            if (!w.tracksAdded) {
-                for (const t of mixedTracks()) w.pc.addTrack(t, mixedDestNode.stream);
-                w.tracksAdded = true;
-            }
+            if (!w.tracksAdded) attachLocalTracks(w, id);
         }
         renderRoom();
         announce(`${name} joined the room.`);
@@ -435,6 +461,45 @@
                 });
                 badges.appendChild(kick);
             }
+
+            // Listener-side music level: dial down THIS rider's music without
+            // touching their voice. Remembered per rider name between rides.
+            if (m.online && id !== state.myId) {
+                const level = peerMusicLevel(m.name);
+
+                const musicRow = document.createElement('div');
+                musicRow.className = 'rider-music';
+
+                const label = document.createElement('label');
+                label.className = 'rider-music-label';
+                label.htmlFor = `musicLevel-${id}`;
+                label.innerHTML = '<i class="ph ph-music-notes" aria-hidden="true"></i>Music';
+
+                const slider = document.createElement('input');
+                slider.type = 'range';
+                slider.className = 'rider-music-slider';
+                slider.id = `musicLevel-${id}`;
+                slider.min = '0';
+                slider.max = '1';
+                slider.step = '0.05';
+                slider.value = String(level);
+                slider.setAttribute('aria-label', `Music volume from ${m.name}`);
+
+                const out = document.createElement('output');
+                out.className = 'rider-music-val';
+                out.textContent = Math.round(level * 100) + '%';
+
+                slider.addEventListener('input', () => {
+                    const v = parseFloat(slider.value);
+                    out.textContent = Math.round(v * 100) + '%';
+                    applyMusicLevel(m.name, v);
+                });
+
+                musicRow.appendChild(label);
+                musicRow.appendChild(slider);
+                musicRow.appendChild(out);
+                li.appendChild(musicRow);
+            }
             riderList.appendChild(li);
         }
     }
@@ -467,45 +532,100 @@
     });
 
     // ======================================================
-    // AUDIO GRAPH (mic + local music mixed into one stream)
+    // AUDIO GRAPH
+    // Send side: mic and local music leave this device as TWO separate
+    // tracks, so every listener can control the music volume from each
+    // rider individually (their voice is not affected).
+    // Receive side: each peer's music is mixed through a per-peer gain
+    // node driven by the slider next to their name in the Riders card.
     // ======================================================
-    let audioCtx, micGainNode, musicGainNode, mixedDestNode, micSource;
+    let audioCtx, micGainNode, musicGainNode, micDestNode, musicDestNode, micSource;
 
-    async function ensureAudioGraph() {
+    function ensureAudioContext() {
         if (!audioCtx) {
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
             // Android can suspend the context mid-ride (phone call, app switch,
-            // battery saver). A suspended context broadcasts silence while the UI
-            // still shows "Live — unmuted", so auto-resume whenever we're on air.
+            // battery saver). A suspended context broadcasts silence and deafens
+            // our receiver while the UI still shows "Live — unmuted", so
+            // auto-resume whenever the browser lets us.
             audioCtx.onstatechange = () => {
-                if (state.online && audioCtx.state === 'suspended') {
-                    audioCtx.resume().catch(() => {});
-                }
+                if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
             };
-            mixedDestNode = audioCtx.createMediaStreamDestination();
-
-            micGainNode = audioCtx.createGain();
-            micGainNode.gain.value = state.muted ? 0 : $('micGain').value;
-            micGainNode.connect(mixedDestNode);
-
-            musicGainNode = audioCtx.createGain();
-            musicGainNode.gain.value = $('musicVolume').value;
-            const musicSourceNode = audioCtx.createMediaElementSource($('localAudioPlayer'));
-            musicSourceNode.connect(musicGainNode);
-            musicGainNode.connect(mixedDestNode);
-            musicGainNode.connect(audioCtx.destination);
         }
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        return audioCtx;
+    }
+
+    async function ensureAudioGraph() {
+        const ctx = ensureAudioContext();
+        if (ctx.state === 'suspended') await ctx.resume();
+        if (!micDestNode) {
+            micDestNode = ctx.createMediaStreamDestination();
+            musicDestNode = ctx.createMediaStreamDestination();
+
+            micGainNode = ctx.createGain();
+            micGainNode.gain.value = state.muted ? 0 : $('micGain').value;
+            micGainNode.connect(micDestNode);
+
+            musicGainNode = ctx.createGain();
+            musicGainNode.gain.value = $('musicVolume').value;
+            const musicSourceNode = ctx.createMediaElementSource($('localAudioPlayer'));
+            musicSourceNode.connect(musicGainNode);
+            musicGainNode.connect(musicDestNode);   // to the room, as its own track
+            musicGainNode.connect(ctx.destination); // to my own headphones
+        }
         if (!micSource) {
             const localStream = await navigator.mediaDevices.getUserMedia({
                 audio: { echoCancellation: true, noiseSuppression: true },
             });
-            micSource = audioCtx.createMediaStreamSource(localStream);
+            micSource = ctx.createMediaStreamSource(localStream);
             micSource.connect(micGainNode);
         }
     }
 
-    function mixedTracks() { return mixedDestNode ? mixedDestNode.stream.getAudioTracks() : []; }
+    // Add our two broadcast tracks (mic first, then music) to a peer and label
+    // the streams with a tiny meta signal so the receiver can mix them apart.
+    function attachLocalTracks(w, peerId) {
+        for (const t of micDestNode.stream.getAudioTracks()) w.pc.addTrack(t, micDestNode.stream);
+        for (const t of musicDestNode.stream.getAudioTracks()) w.pc.addTrack(t, musicDestNode.stream);
+        w.tracksAdded = true;
+        sendSignal(peerId, 'meta', { voice: micDestNode.stream.id, music: musicDestNode.stream.id });
+    }
+
+    // Tell which of a sender's streams is which, once their meta signal is known.
+    function classifyRemoteStream(w, stream) {
+        if (!w.streamIds) return null;
+        if (stream.id === w.streamIds.voice) return 'voice';
+        if (stream.id === w.streamIds.music) return 'music';
+        return null;
+    }
+
+    // Wire one remote stream into MY listening mix. Voice keeps the plain
+    // <audio> path (battle-tested); music runs through a per-peer gain so a
+    // co-rider can dial down someone's music without touching their voice.
+    function attachRemoteStream(w, peerId, kind, stream) {
+        if (kind === 'voice') {
+            if (!w.audioEl) {
+                w.audioEl = document.createElement('audio');
+                w.audioEl.autoplay = true;
+                w.audioEl.dataset.peer = peerId;
+                document.body.appendChild(w.audioEl);
+            }
+            if (w.audioEl.srcObject !== stream) {
+                w.audioEl.srcObject = stream;
+                w.audioEl.play().catch(() => {}); // next user gesture will retry
+            }
+            return;
+        }
+        const ctx = ensureAudioContext();
+        if (w.musicSrc) { try { w.musicSrc.disconnect(); } catch { /* already gone */ } }
+        if (!w.musicGain) {
+            w.musicGain = ctx.createGain();
+            w.musicGain.gain.value = peerMusicLevel((state.members.get(peerId) || {}).name);
+            w.musicGain.connect(ctx.destination);
+        }
+        w.musicSrc = ctx.createMediaStreamSource(stream);
+        w.musicSrc.connect(w.musicGain);
+    }
 
     // ======================================================
     // VOICE MESH — perfect negotiation per peer pair
@@ -514,7 +634,14 @@
     function getPeer(peerId) {
         if (state.peers.has(peerId)) return state.peers.get(peerId);
         const pc = new RTCPeerConnection({ iceServers: [] });
-        const w = { pc, polite: state.myId > peerId, makingOffer: false, ignoreOffer: false, pending: [], audioEl: null, tracksAdded: false };
+        const w = {
+            pc, polite: state.myId > peerId, makingOffer: false, ignoreOffer: false,
+            pending: [], audioEl: null, tracksAdded: false,
+            streamIds: null,     // {voice, music} stream ids from the sender's meta signal
+            unclassified: [],    // streams that arrived before the meta signal
+            musicSrc: null,      // remote music source node
+            musicGain: null,     // per-peer music gain — what I hear from THIS rider
+        };
 
         pc.onicecandidate = (e) => {
             if (e.candidate) sendSignal(peerId, 'candidate', e.candidate.toJSON());
@@ -531,23 +658,27 @@
             }
         };
         pc.ontrack = (e) => {
-            if (!w.audioEl) {
-                w.audioEl = document.createElement('audio');
-                w.audioEl.autoplay = true;
-                w.audioEl.dataset.peer = peerId;
-                document.body.appendChild(w.audioEl);
-            }
-            w.audioEl.srcObject = e.streams[0];
-            w.audioEl.play().catch(() => {}); // next user gesture will retry
+            const stream = e.streams[0];
+            const kind = classifyRemoteStream(w, stream);
+            if (!kind) { w.unclassified.push(stream); return; }
+            attachRemoteStream(w, peerId, kind, stream);
         };
         pc.onconnectionstatechange = () => {
+            if (pc.connectionState === 'connected' && w.unclassified.length) {
+                // The meta signal is normally here by now; if it never arrived,
+                // fall back to add order (mic first, music second).
+                if (!w.streamIds) {
+                    w.streamIds = { voice: w.unclassified[0].id, music: w.unclassified[1] ? w.unclassified[1].id : null };
+                }
+                for (const stream of w.unclassified.splice(0)) {
+                    const kind = classifyRemoteStream(w, stream);
+                    if (kind) attachRemoteStream(w, peerId, kind, stream);
+                }
+            }
             if (pc.connectionState === 'failed') {
                 closePeer(peerId, false);
                 const w2 = getPeer(peerId);
-                if (state.online && mixedDestNode) { // re-attach our audio on the fresh connection
-                    for (const t of mixedTracks()) w2.pc.addTrack(t, mixedDestNode.stream);
-                    w2.tracksAdded = true;
-                }
+                if (state.online && micDestNode) attachLocalTracks(w2, peerId); // re-attach our audio on the fresh connection
             }
         };
 
@@ -565,6 +696,8 @@
         if (emitBye) sendSignal(peerId, 'bye', null);
         try { w.pc.close(); } catch {}
         if (w.audioEl) w.audioEl.remove();
+        if (w.musicSrc) { try { w.musicSrc.disconnect(); } catch { /* already gone */ } }
+        if (w.musicGain) { try { w.musicGain.disconnect(); } catch { /* already gone */ } }
         state.peers.delete(peerId);
     }
 
@@ -582,16 +715,21 @@
                 if (payload.type === 'offer') {
                     // Standby riders answer too (recvonly) so offers never dangle;
                     // live riders attach their mic/music before answering.
-                    if (state.online && !w.tracksAdded && mixedDestNode) {
-                        for (const t of mixedTracks()) w.pc.addTrack(t, mixedDestNode.stream);
-                        w.tracksAdded = true;
-                    }
+                    if (state.online && !w.tracksAdded && micDestNode) attachLocalTracks(w, from);
                     await w.pc.setLocalDescription();
                     sendSignal(from, 'description', w.pc.localDescription.toJSON());
                 }
             } else if (kind === 'candidate') {
                 if (!w.pc.remoteDescription) { w.pending.push(payload); return; }
                 await w.pc.addIceCandidate(payload).catch(() => {});
+            } else if (kind === 'meta') {
+                // Sender labels its two streams so music can be mixed
+                // independently of voice on this listener's side.
+                w.streamIds = { voice: payload && payload.voice, music: payload && payload.music };
+                for (const stream of w.unclassified.splice(0)) {
+                    const k = classifyRemoteStream(w, stream);
+                    if (k) attachRemoteStream(w, from, k, stream);
+                }
             }
         } catch (err) {
             console.warn('voice:signal error', kind, err);
@@ -626,10 +764,7 @@
                 for (const id of state.members.keys()) {
                     if (id === state.myId) continue;
                     const w = getPeer(id);
-                    if (!w.tracksAdded) {
-                        for (const track of mixedTracks()) w.pc.addTrack(track, mixedDestNode.stream);
-                        w.tracksAdded = true;
-                    }
+                    if (!w.tracksAdded) attachLocalTracks(w, id);
                 }
                 socket.emit('voice:state', { online: true });
                 const me = state.members.get(state.myId);
@@ -672,9 +807,10 @@
     });
 
     // Retry any autoplay-blocked remote audio after a user gesture, and revive a
-    // suspended AudioContext so an unmuted live rider isn't silently broadcasting nothing.
+    // suspended AudioContext (it powers both the broadcast mix and the per-rider
+    // music gains this listener controls).
     document.addEventListener('click', () => {
-        if (state.online && audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
         for (const w of state.peers.values()) {
             if (w.audioEl && w.audioEl.paused) w.audioEl.play().catch(() => {});
         }

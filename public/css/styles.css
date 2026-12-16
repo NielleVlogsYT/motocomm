@@ -233,7 +233,7 @@ input[type="text"]::placeholder { color: #6b7683; }
 /* ============ 8. RIDERS CARD ============ */
 .rider-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
 .rider-row {
-    display: flex; align-items: center; gap: 12px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
     background: var(--bg-elevated); border: 1px solid var(--card-border);
     border-radius: 12px; padding: 10px 12px; min-height: 56px;
 }
@@ -265,6 +265,26 @@ input[type="text"]::placeholder { color: #6b7683; }
 .kick-btn:hover { background: rgba(220, 38, 38, 0.14); }
 .host-controls { display: flex; gap: 10px; flex-wrap: wrap; }
 .host-controls .btn { flex: 1; }
+
+/* Per-rider music level — listener-side mix control (drops below the name row) */
+.rider-music {
+    width: 100%;
+    display: flex; align-items: center; gap: 10px;
+    padding-top: 2px;
+}
+.rider-music-label {
+    flex: none;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 0.78rem; font-weight: 700; letter-spacing: 0.4px;
+    color: var(--text-muted);
+}
+.rider-music-label .ph { font-size: 1rem; color: var(--accent-text); }
+.rider-music-slider { flex: 1; min-width: 0; }
+.rider-music-val {
+    flex: none; min-width: 42px; text-align: right;
+    font-size: 0.78rem; font-weight: 600; color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
 
 /* ============ 9. SPEEDO ============ */
 .card-speed { align-items: center; }
