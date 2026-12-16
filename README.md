@@ -7,7 +7,8 @@ The web client is designed to be wrapped in a fullscreen Android WebView kiosk (
 ## 📐 Architecture Overview
 
 * **Rooms & Signaling:** A local Node.js server (Express + Socket.io) tracks rooms (code, host, lock state, members) and **relays WebRTC signaling point-to-point** — offers/answers/ICE candidates only ever travel between two members of the same room. The server never touches audio.
-* **Audio Pipeline:** Web Audio API mixes your microphone and local music into one stream; each live rider's stream is sent directly to every other live rider (full mesh, `iceServers: []` — host candidates suffice on a shared hotspot). Standby riders can still listen.
+* **Audio Pipeline:** Web Audio API mixes your microphone and local music into separate streams; each live rider's stream is sent directly to every other live rider (full mesh, `iceServers: []` — host candidates suffice on a shared hotspot). Standby riders can still listen.
+* **Screen-off resilience:** A live intercom is declared to Android via the **MediaSession API**, so Chrome keeps the tab running with the screen off and pins a notification (mute from it without unlocking). If a socket still dies (tunnel, OS kill), the server **holds the rider's seat for 2 minutes** and re-binds it on return (`room:rejoin` + secret token) — peer connections survive untouched and the audio never drops. Past the grace window the rider rejoins as a fresh member and the mesh rebuilds itself.
 * **Frontend:** Single-page client (`index.html`) with a lobby (create/join) and an in-room bento dashboard: voice button, rider list with host controls, GPS speedometer, and a local music player. Poppins + Phosphor are bundled locally in `public/fonts/` so the UI renders fully offline.
 
 ## 🎛️ How a ride works
@@ -16,9 +17,31 @@ The web client is designed to be wrapped in a fullscreen Android WebView kiosk (
 2. Riders: connect to the same hotspot → open the same address → **Join room** → enter the code.
 3. Everyone taps **GO LIVE** to talk. **Mute mic** silences only your outgoing voice; **GO STANDBY** drops you out of the voice mesh entirely (standby riders still hear everyone who is live).
 4. Host powers: **Lock room** (no new joins), **remove a rider** (✕ on the rider row), **End for all**.
-5. If the host's browser dies mid-ride, the longest-standing remaining rider is **automatically promoted to host** — the ride continues.
+5. If the host's browser dies mid-ride, the longest-standing remaining rider is **automatically promoted to host** — the ride continues (promotion waits out the 2-minute rejoin grace window first, so a screen-off host who comes back stays host).
 
 **Limits:** max 6 riders per room; a room closes when its last member leaves.
+
+## 🔋 Keeping the ride alive with the screen off
+
+Riders can pocket the phone (screen off, gloves on) and stay in the intercom. Android Chrome keeps a live WebRTC tab running in the background, and MotoComm reinforces that:
+
+* **MediaSession notification** — while live, the app pins an Android notification (`MotoComm — Room XXXX`) with **mute/unmute buttons**, giving the browser an audio-focus reason to stay alive and you a way to mute without unlocking the phone.
+* **Seat rebind rejoin** — if the socket still drops (tunnel, aggressive battery saver), the server holds your seat for **2 minutes** and your client silently re-binds to it on reconnect. Nobody else hears a gap; peer connections survive.
+* **Wake-up recovery** — when the screen comes back on, the client resumes a suspended AudioContext, retries autoplay-blocked audio, and reconnects immediately instead of waiting out the backoff.
+
+To make it reliable on the **host phone (Termux)**:
+
+```bash
+termux-wake-lock        # keep the CPU running with the screen off
+node server.js
+```
+
+1. Run `termux-wake-lock` **before** starting the server (the startup banner reminds you). Release later with `termux-wake-unlock`.
+2. Android **Settings → Apps → Termux → Battery → Unrestricted** — without this, Doze can still suspend the server.
+3. Keep the phone on the charger during the ride.
+4. Aggressive OEM battery managers (Samsung/Xiaomi "sleeping apps") may need Termux *and* Chrome exempted too.
+
+> iOS Safari cannot keep WebRTC alive with the screen off in a browser — that needs the planned Android WebView kiosk wrapper (or an iPhone that stays awake on a mount).
 
 ## 📂 Repository Structure
 
@@ -86,5 +109,5 @@ npm start         # prints the exact https://<hotspot-ip>:3000 URL
 ### 3. Verify the build
 
 ```bash
-npm test          # 17 smoke tests: rooms, relay, host powers, promotion, teardown
+npm test          # 30 smoke tests: rooms, relay, host powers, promotion, teardown, screen-off rejoin
 ```

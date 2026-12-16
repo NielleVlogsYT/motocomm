@@ -185,7 +185,7 @@
     // STATE
     // ======================================================
     const state = {
-        myId: null, myName: '', roomCode: null, hostId: null,
+        myId: null, myName: '', roomCode: null, rejoinToken: null, hostId: null,
         locked: false, isHost: false,
         online: false, muted: false,
         members: new Map(),          // id -> {name, online, isHost}
@@ -308,9 +308,10 @@
     // ======================================================
     // ROOM LIFECYCLE
     // ======================================================
-    function enterRoom(res) {
+    function enterRoom(res, quiet) {
         state.myId = res.selfId;
         state.roomCode = res.code;
+        if (res.rejoinToken) state.rejoinToken = res.rejoinToken;
         state.hostId = res.hostId;
         state.locked = res.locked;
         state.isHost = res.hostId === state.myId;
@@ -321,14 +322,15 @@
         $('roomScreen').hidden = false;
         document.title = `MotoComm — Room ${res.code}`;
         renderRoom();
-        announce(`Connected to room ${res.code}.`);
+        updateVoiceButton();
+        if (!quiet) announce(`Connected to room ${res.code}.`);
     }
 
     function teardown(reason) {
         for (const id of [...state.peers.keys()]) closePeer(id, false);
         state.peers.clear();
         state.members.clear();
-        state.roomCode = null; state.hostId = null; state.isHost = false; state.locked = false;
+        state.roomCode = null; state.rejoinToken = null; state.hostId = null; state.isHost = false; state.locked = false;
         state.online = false; state.muted = false;
         $('roomScreen').hidden = true;
         $('lobbyScreen').hidden = false;
@@ -378,6 +380,24 @@
         if (m) announce(`${m.name} left the room.`);
     });
 
+    // A rider whose phone was screen-off came back and the server re-bound
+    // their old seat to a new socket id. Re-key their member entry AND their
+    // peer wrapper so signaling from the new id keeps the SAME
+    // RTCPeerConnection — the audio path never drops.
+    socket.on('room:member-rejoined', ({ oldId, id, name, online }) => {
+        const m = state.members.get(oldId);
+        state.members.delete(oldId);
+        state.members.set(id, m ? { name, online: !!online, isHost: m.isHost } : { name, online: !!online, isHost: false });
+        const w = state.peers.get(oldId);
+        if (w) {
+            state.peers.delete(oldId);
+            state.peers.set(id, w);
+            if (w.audioEl) w.audioEl.dataset.peer = id;
+        }
+        renderRoom();
+        announce(`${name} is back on the intercom.`);
+    });
+
     socket.on('room:host-changed', ({ newHostId, members }) => {
         state.hostId = newHostId;
         state.isHost = newHostId === state.myId;
@@ -401,6 +421,65 @@
         const m = state.members.get(id);
         if (m) m.online = online;
         renderRoom();
+    });
+
+    // ======================================================
+    // BACKGROUND RESILIENCE (screen off, pocket, tunnels)
+    // An Android tab running a live WebRTC call is exempt from being frozen,
+    // but the socket can still stall or die. When we wake up we rejoin: if
+    // the server still holds our seat, it re-binds it and every peer
+    // connection survives untouched (no audio gap); if not, we rebuild the
+    // mesh. The AudioContext and autoplay-blocked <audio> elements are
+    // revived the same way.
+    // ======================================================
+    function reviveAudio() {
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        for (const w of state.peers.values()) {
+            if (w.audioEl && w.audioEl.paused) w.audioEl.play().catch(() => {});
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        reviveAudio();
+        if (socket.disconnected) socket.connect(); // reconnect now, not on the next backoff tick
+    });
+    // Page Lifecycle: fired when Android Chrome unfreezes the page.
+    document.addEventListener('resume', reviveAudio);
+
+    socket.on('disconnect', () => {
+        if (!state.roomCode) return;
+        // Keep the mic graph and peer connections alive — on a pure network
+        // stall the voice mesh keeps working; the server holds our seat for
+        // the grace window either way.
+        roomStatus.textContent = 'Connection lost — reconnecting…';
+        announce('Connection lost — trying to reconnect.');
+    });
+
+    socket.on('connect', () => {
+        if (!state.roomCode || !state.rejoinToken) return; // first connect / lobby
+        socket.emit('room:rejoin', { code: state.roomCode, token: state.rejoinToken, name: state.myName }, (res) => {
+            if (!res.ok) { teardown(res.reason || 'Lost the room.'); return; }
+            if (res.resumed) {
+                // Seat was still held: ids refresh, peers and mic graph stay.
+                enterRoom(res, true);
+            } else {
+                // Seat expired while we were away: rebuild the voice mesh.
+                for (const id of [...state.peers.keys()]) closePeer(id, false);
+                enterRoom(res, true);
+                if (state.online && micDestNode) {
+                    for (const id of state.members.keys()) {
+                        if (id === state.myId) continue;
+                        const w = getPeer(id);
+                        if (!w.tracksAdded) attachLocalTracks(w, id);
+                    }
+                    socket.emit('voice:state', { online: true });
+                }
+            }
+            reviveAudio();
+            updateVoiceButton();
+            announce('Connection restored — you are back in the room.');
+        });
     });
 
     // ======================================================
@@ -753,6 +832,7 @@
         roomStatus.textContent = live
             ? (state.muted ? 'Live — microphone muted' : 'Live — everyone in the room can hear you')
             : 'Standby — go live when ready';
+        updateMediaSession();
     }
 
     voiceBtn.addEventListener('click', async () => {
@@ -785,16 +865,45 @@
         updateVoiceButton();
     });
 
-    $('muteBtn').addEventListener('click', () => {
-        state.muted = !state.muted;
-        if (micGainNode) micGainNode.gain.value = state.muted ? 0 : $('micGain').value;
+    function setMuted(muted) {
+        state.muted = muted;
+        if (micGainNode) micGainNode.gain.value = muted ? 0 : $('micGain').value;
         const mb = $('muteBtn');
-        mb.setAttribute('aria-pressed', String(state.muted));
-        mb.innerHTML = state.muted
+        mb.setAttribute('aria-pressed', String(muted));
+        mb.innerHTML = muted
             ? '<i class="ph ph-microphone" aria-hidden="true"></i> Unmute mic'
             : '<i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic';
         updateVoiceButton();
-    });
+    }
+
+    $('muteBtn').addEventListener('click', () => setMuted(!state.muted));
+
+    // ======================================================
+    // MEDIA SESSION — how the ride survives the screen turning off
+    // A live intercom IS ongoing media: declaring it (metadata + playback
+    // state) gives Chrome an audio-focus reason to keep the tab running with
+    // the screen off, and pins an Android notification riders can mute from
+    // without unlocking the phone (glove-friendly).
+    // ======================================================
+    function updateMediaSession() {
+        if (!('mediaSession' in navigator)) return;
+        try {
+            if (state.online && state.roomCode) {
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: `MotoComm — Room ${state.roomCode}`,
+                    artist: state.muted ? 'Microphone muted' : 'Live intercom',
+                    album: `${state.members.size} rider${state.members.size === 1 ? '' : 's'} connected`,
+                });
+                navigator.mediaSession.playbackState = 'playing';
+            } else {
+                navigator.mediaSession.playbackState = 'paused';
+            }
+        } catch { /* very old browser — no notification, no harm */ }
+    }
+    if ('mediaSession' in navigator) {
+        try { navigator.mediaSession.setActionHandler('mute', () => setMuted(true)); } catch { /* unsupported action */ }
+        try { navigator.mediaSession.setActionHandler('unmute', () => setMuted(false)); } catch { /* unsupported action */ }
+    }
 
     // Sliders stay in sync with mute state
     $('micGain').addEventListener('input', (e) => {
@@ -808,13 +917,9 @@
 
     // Retry any autoplay-blocked remote audio after a user gesture, and revive a
     // suspended AudioContext (it powers both the broadcast mix and the per-rider
-    // music gains this listener controls).
-    document.addEventListener('click', () => {
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-        for (const w of state.peers.values()) {
-            if (w.audioEl && w.audioEl.paused) w.audioEl.play().catch(() => {});
-        }
-    });
+    // music gains this listener controls). Same recovery path the wake-up
+    // handlers use after the phone has been screen-off.
+    document.addEventListener('click', reviveAudio);
 
     updateVoiceButton();
 

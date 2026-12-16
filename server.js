@@ -4,13 +4,17 @@ const fs = require('fs');
 const path = require('path');
 const socketIo = require('socket.io');
 const os = require('os');
+const crypto = require('crypto');
 
 const app = express();
 
 // ---------- Room state ----------
 const MAX_ROOM_SIZE = 6;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I/L/O/0/1 (shout-proof)
-const rooms = new Map(); // code -> { code, hostId, locked, members: Map<socketId, {name, online}> }
+// How long a disconnected rider's seat (and voice mesh) is held while their
+// phone has the screen off / is in a tunnel. Rebindable in tests.
+const REJOIN_GRACE_MS = Math.max(0, parseInt(process.env.REJOIN_GRACE_MS, 10) || 120000);
+const rooms = new Map(); // code -> { code, hostId, locked, members: Map<socketId, {name, online, rejoinToken}> }
 
 function cleanName(raw) {
   const s = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 24);
@@ -25,12 +29,42 @@ function makeCode() {
   return out;
 }
 
+// Secret handed to a member on join: proves "the same rider is back" after
+// their socket was killed (screen off, tunnel, OS backgrounding). Only ever
+// sent in the create/join/rejoin response — never broadcast to other riders.
+function makeToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
 function memberList(room) {
   const list = [];
   for (const [id, m] of room.members) {
     list.push({ id, name: m.name, online: !!m.online, isHost: id === room.hostId });
   }
   return list;
+}
+
+// Shared tail of member removal: empty-room cleanup, member-left notification
+// and host promotion (longest-standing member takes over). Callers must have
+// already deleted the member entry from room.members.
+function afterRemoval(room, removedId, { notifyLeft = true } = {}) {
+  if (room.members.size === 0) {
+    rooms.delete(room.code);
+    console.log(`Room ${room.code} closed (empty).`);
+    return;
+  }
+  if (notifyLeft) {
+    io.to('room:' + room.code).emit('room:member-left', { id: removedId });
+  }
+  if (room.hostId === removedId) {
+    const [nextHostId] = room.members.keys(); // Map keeps insertion order
+    room.hostId = nextHostId;
+    io.to('room:' + room.code).emit('room:host-changed', {
+      newHostId: nextHostId,
+      members: memberList(room),
+    });
+    console.log(`Host of room ${room.code} promoted: ${nextHostId}`);
+  }
 }
 
 // Remove a member from their room. Handles: empty-room cleanup,
@@ -43,26 +77,10 @@ function removeMember(socket, { notifyLeft = true } = {}) {
   socket.leave('room:' + code);
   if (!room || !room.members.has(socket.id)) return;
 
-  const wasHost = room.hostId === socket.id;
+  const m = room.members.get(socket.id);
+  if (m && m.reapTimer) clearTimeout(m.reapTimer);
   room.members.delete(socket.id);
-
-  if (room.members.size === 0) {
-    rooms.delete(code);
-    console.log(`Room ${code} closed (empty).`);
-    return;
-  }
-  if (notifyLeft) {
-    socket.to('room:' + code).emit('room:member-left', { id: socket.id });
-  }
-  if (wasHost) {
-    const [nextHostId] = room.members.keys(); // Map keeps insertion order
-    room.hostId = nextHostId;
-    io.to('room:' + code).emit('room:host-changed', {
-      newHostId: nextHostId,
-      members: memberList(room),
-    });
-    console.log(`Host of room ${code} promoted: ${nextHostId}`);
-  }
+  afterRemoval(room, socket.id, { notifyLeft });
 }
 
 // ---------- IP detection (hotspot-friendly) ----------
@@ -87,7 +105,13 @@ const options = {
 };
 
 const server = https.createServer(options, app);
-const io = socketIo(server);
+const io = socketIo(server, {
+  pingInterval: 20000,
+  // Tolerate ~80 s of network silence (Android throttles a screen-off phone's
+  // radio) before declaring a rider dead. Their seat is then held for the
+  // rejoin grace window on top of this.
+  pingTimeout: 60000,
+});
 
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -109,11 +133,12 @@ io.on('connection', (socket) => {
     if (!code) return cb({ ok: false, reason: 'Server is busy — could not allocate a room code. Try again.' });
 
     removeMember(socket, { notifyLeft: true });
+    const rejoinToken = makeToken();
     rooms.set(code, {
       code,
       hostId: socket.id,
       locked: false,
-      members: new Map([[socket.id, { name: cleanName(name), online: false }]]),
+      members: new Map([[socket.id, { name: cleanName(name), online: false, rejoinToken }]]),
     });
     socket.data.roomCode = code;
     socket.join('room:' + code);
@@ -125,6 +150,7 @@ io.on('connection', (socket) => {
       hostId: socket.id,
       locked: false,
       members: memberList(rooms.get(code)),
+      rejoinToken,
     });
   });
 
@@ -139,7 +165,8 @@ io.on('connection', (socket) => {
     }
 
     removeMember(socket, { notifyLeft: true });
-    room.members.set(socket.id, { name: cleanName(name), online: false });
+    const rejoinToken = makeToken();
+    room.members.set(socket.id, { name: cleanName(name), online: false, rejoinToken });
     socket.data.roomCode = norm;
     socket.join('room:' + norm);
     console.log(`${socket.id} joined room ${norm} (${room.members.size}/${MAX_ROOM_SIZE})`);
@@ -150,6 +177,68 @@ io.on('connection', (socket) => {
       hostId: room.hostId,
       locked: room.locked,
       members: memberList(room),
+      rejoinToken,
+    });
+    socket.to('room:' + norm).emit('room:member-joined', { id: socket.id, name: room.members.get(socket.id).name });
+  });
+
+  // A rider whose socket died (screen off, tunnel, OS kill) comes back with
+  // their rejoin token. If their seat is still held (grace window), the room
+  // rebinds the SAME member entry to the new socket id — the WebRTC mesh on
+  // every other phone keeps running untouched, so their audio never drops.
+  // If the seat already expired, they come in as a fresh member and their
+  // client rebuilds the mesh.
+  socket.on('room:rejoin', ({ code, token, name } = {}, cb = () => {}) => {
+    if (typeof cb !== 'function') return;
+    const norm = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const room = rooms.get(norm);
+    if (room && token) {
+      for (const [oldId, m] of room.members) {
+        if (!m.rejoinToken || m.rejoinToken !== token) continue;
+        clearTimeout(m.reapTimer);
+        removeMember(socket, { notifyLeft: true }); // hygiene if this socket was somewhere else
+        room.members.delete(oldId);
+        room.members.set(socket.id, m);
+        if (room.hostId === oldId) room.hostId = socket.id;
+        socket.data.roomCode = norm;
+        socket.join('room:' + norm);
+        console.log(`${socket.id} rebound to ${oldId}'s seat in room ${norm} (${room.members.size}/${MAX_ROOM_SIZE})`);
+        cb({
+          ok: true,
+          code: norm,
+          selfId: socket.id,
+          hostId: room.hostId,
+          locked: room.locked,
+          resumed: true,
+          members: memberList(room),
+        });
+        socket.to('room:' + norm).emit('room:member-rejoined', { oldId, id: socket.id, name: m.name, online: !!m.online });
+        return;
+      }
+    }
+    if (!room) return cb({ ok: false, reason: 'That room has ended. Create or join another one.' });
+    if (token && room.revokedTokens && room.revokedTokens.has(token)) {
+      return cb({ ok: false, reason: 'You were removed from this room by the host.' });
+    }
+    if (room.locked) return cb({ ok: false, reason: 'Room is locked by the host.' });
+    if (room.members.size >= MAX_ROOM_SIZE) {
+      return cb({ ok: false, reason: `Room is full (max ${MAX_ROOM_SIZE} riders).` });
+    }
+    removeMember(socket, { notifyLeft: true });
+    const rejoinToken = makeToken();
+    room.members.set(socket.id, { name: cleanName(name), online: false, rejoinToken });
+    socket.data.roomCode = norm;
+    socket.join('room:' + norm);
+    console.log(`${socket.id} rejoined room ${norm} as a fresh member (${room.members.size}/${MAX_ROOM_SIZE})`);
+    cb({
+      ok: true,
+      code: norm,
+      selfId: socket.id,
+      hostId: room.hostId,
+      locked: room.locked,
+      resumed: false,
+      members: memberList(room),
+      rejoinToken,
     });
     socket.to('room:' + norm).emit('room:member-joined', { id: socket.id, name: room.members.get(socket.id).name });
   });
@@ -183,13 +272,20 @@ io.on('connection', (socket) => {
     if (!room || room.hostId !== socket.id) return cb({ ok: false, reason: 'Only the host can remove riders.' });
     if (!room.members.has(target) || target === socket.id) return cb({ ok: false, reason: 'Rider not found.' });
     io.to(target).emit('room:kicked', { reason: 'Removed by the host.' });
-    const kickedName = room.members.get(target).name;
+    const kicked = room.members.get(target);
+    if (kicked && kicked.reapTimer) clearTimeout(kicked.reapTimer);
+    if (kicked && kicked.rejoinToken) {
+      // Burn the token so a kicked rider cannot walk back in via room:rejoin.
+      (room.revokedTokens = room.revokedTokens || new Set()).add(kicked.rejoinToken);
+    }
+    if (kicked) console.log(`Kicked ${kicked.name} (${target}) from room ${code}`);
     room.members.delete(target);
     io.to(target).socketsLeave('room:' + code);
-    io.sockets.sockets.get(target).data.roomCode = null;
+    const targetSocket = io.sockets.sockets.get(target); // may be a dead ghost seat (grace window)
+    if (targetSocket) targetSocket.data.roomCode = null;
     io.to('room:' + code).emit('room:member-left', { id: target }); // include host (initiator)
     cb({ ok: true });
-    console.log(`Kicked ${kickedName} (${target}) from room ${code}`);
+    console.log(`Kick of ${target} from room ${code} complete.`);
   });
 
   socket.on('host:lock', ({ locked } = {}, cb = () => {}) => {
@@ -209,6 +305,8 @@ io.on('connection', (socket) => {
     if (!room || room.hostId !== socket.id) return cb({ ok: false, reason: 'Only the host can end the room.' });
     io.to('room:' + code).emit('room:ended', { reason: 'Host ended the room. Ride safe! 🏍️' });
     for (const id of room.members.keys()) {
+      const m = room.members.get(id);
+      if (m && m.reapTimer) clearTimeout(m.reapTimer);
       const s = io.sockets.sockets.get(id);
       if (s) s.data.roomCode = null;
     }
@@ -219,6 +317,24 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     console.log('Rider disconnected:', socket.id);
+    const code = socket.data.roomCode;
+    const room = rooms.get(code);
+    const m = room && room.members.get(socket.id);
+    if (m && m.rejoinToken) {
+      // Screen-off / tunnel / OS kill: hold the rider's seat — and with it the
+      // whole voice mesh — for a grace window instead of tearing it down. If
+      // they come back in time, room:rejoin rebinds this entry and no other
+      // rider ever loses their audio. If not, reap like a normal departure.
+      socket.data.roomCode = null;
+      m.reapTimer = setTimeout(() => {
+        const r = rooms.get(code);
+        if (!r || r.members.get(socket.id) !== m) return; // rejoined, or room gone
+        console.log(`Seat of ${m.name} (${socket.id}) in room ${code} expired after ${REJOIN_GRACE_MS} ms.`);
+        r.members.delete(socket.id);
+        afterRemoval(r, socket.id);
+      }, REJOIN_GRACE_MS);
+      return;
+    }
     removeMember(socket, { notifyLeft: true });
   });
 });
@@ -235,5 +351,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`3. Open browsers on all devices and go EXACTLY to:`);
   console.log(`\n   👉  https://${detectedIP}:${PORT}  👈\n`);
   console.log(`4. First device taps CREATE ROOM, shares the 4-letter code.`);
+  console.log(`5. Hosting from Termux? Run \`termux-wake-lock\` first so the`);
+  console.log(`   server keeps running when this phone's screen turns off.`);
   console.log(`===================================================`);
 });
