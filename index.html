@@ -7,6 +7,14 @@
     <meta name="description" content="MotoComm — offline group intercom for motorcycle riders. Create a room on your local WiFi hotspot, share the 4-letter code, and talk. No internet required.">
     <title>MotoComm — Offline Rider Intercom</title>
     <link rel="stylesheet" href="/css/styles.css">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="MotoComm">
+    <!-- iOS home-screen icons must be PNG; until one ships, iOS falls back to a page snapshot -->
+    <link rel="apple-touch-icon" href="/icons/icon.svg">
 </head>
 <body>
 <a class="skip-link" href="#mainView">Skip to content</a>
@@ -196,6 +204,15 @@
     const $ = (id) => document.getElementById(id);
     const socket = io();
 
+    // Escape user-controlled text (rider names) before it goes anywhere near
+    // innerHTML — names arrive from other riders' clients and must never be
+    // able to inject markup.
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+        }[c]));
+    }
+
     // ======================================================
     // PER-RIDER MUSIC LEVELS (listener-side, remembered by name)
     // Each rider controls how loud EVERY other rider's music plays on
@@ -332,11 +349,22 @@
         state.members.clear();
         state.roomCode = null; state.rejoinToken = null; state.hostId = null; state.isHost = false; state.locked = false;
         state.online = false; state.muted = false;
+        // Release the microphone — leaving a room should turn the OS mic
+        // indicator off. It is re-acquired on the next GO LIVE.
+        if (micSource) {
+            try { micSource.mediaStream.getTracks().forEach((t) => t.stop()); } catch { /* already stopped */ }
+            try { micSource.disconnect(); } catch { /* already gone */ }
+            micSource = null;
+        }
+        // Sync the mute state into the graph: a rider who leaves while muted
+        // must not come back live with a silenced mic but an "unmuted" UI.
+        if (micGainNode) micGainNode.gain.value = $('micGain').value;
         $('roomScreen').hidden = true;
         $('lobbyScreen').hidden = false;
         document.title = 'MotoComm — Offline Rider Intercom';
         $('muteBtn').hidden = true;
         $('muteBtn').setAttribute('aria-pressed', 'false');
+        $('muteBtn').innerHTML = '<i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic';
         updateVoiceButton();
         if (reason) lobbyStatus.textContent = reason;
     }
@@ -384,6 +412,13 @@
     // their old seat to a new socket id. Re-key their member entry AND their
     // peer wrapper so signaling from the new id keeps the SAME
     // RTCPeerConnection — the audio path never drops.
+    // Perfect negotiation assigns the polite role by socket-id comparison.
+    // Ids change on a rejoin rebind, so every peer wrapper's role must be
+    // recomputed or both ends can end up impolite and glare deadlocks.
+    function refreshPoliteness() {
+        for (const [peerId, w] of state.peers) w.polite = state.myId > peerId;
+    }
+
     socket.on('room:member-rejoined', ({ oldId, id, name, online }) => {
         const m = state.members.get(oldId);
         state.members.delete(oldId);
@@ -393,6 +428,7 @@
             state.peers.delete(oldId);
             state.peers.set(id, w);
             if (w.audioEl) w.audioEl.dataset.peer = id;
+            w.polite = state.myId > id; // ids changed — re-derive the negotiation role
         }
         renderRoom();
         announce(`${name} is back on the intercom.`);
@@ -463,6 +499,7 @@
             if (res.resumed) {
                 // Seat was still held: ids refresh, peers and mic graph stay.
                 enterRoom(res, true);
+                refreshPoliteness(); // my id changed — re-derive every peer's negotiation role
             } else {
                 // Seat expired while we were away: rebuild the voice mesh.
                 for (const id of [...state.peers.keys()]) closePeer(id, false);
@@ -487,7 +524,34 @@
     // ======================================================
     const riderList = $('riderList');
 
+    // A pointer drag on a per-rider music slider must not be interrupted by a
+    // list rebuild (any presence event triggers renderRoom). While the drag is
+    // active we defer; on release we run the pending render. Keyboard users
+    // are not deferred — instead the rebuilt slider gets focus restored.
+    let draggingSlider = null;
+    riderList.addEventListener('pointerdown', (e) => {
+        if (e.target.classList && e.target.classList.contains('rider-music-slider')) draggingSlider = e.target;
+    });
+    function endSliderDrag() {
+        const s = draggingSlider;
+        draggingSlider = null;
+        if (s && s.isConnected && s.dataset.renderQueued) {
+            delete s.dataset.renderQueued;
+            renderRoom();
+        }
+    }
+    window.addEventListener('pointerup', endSliderDrag);
+    window.addEventListener('pointercancel', endSliderDrag);
+
     function renderRoom() {
+        const active = document.activeElement;
+        if (draggingSlider && active === draggingSlider) {
+            draggingSlider.dataset.renderQueued = '1';
+            return;
+        }
+        const refocusSliderId = (active && active.classList && active.classList.contains('rider-music-slider'))
+            ? active.id : null;
+
         $('lockBadge').hidden = !state.locked;
         $('hostControls').hidden = !state.isHost;
         const lockBtn = $('lockBtn');
@@ -529,9 +593,10 @@
                 kick.setAttribute('aria-label', `Remove ${m.name} from the room`);
                 kick.innerHTML = '<i class="ph ph-x" aria-hidden="true"></i>';
                 kick.addEventListener('click', () => {
+                    const safeName = escapeHtml(m.name);
                     confirmAction({
                         title: `Remove ${m.name}?`,
-                        desc: `<b>${m.name}</b> will be disconnected from this room immediately. This cannot be undone.`,
+                        desc: `<b>${safeName}</b> will be disconnected from this room immediately. This cannot be undone.`,
                         okLabel: 'Remove rider',
                         onConfirm: () => new Promise((resolve) => {
                             socket.emit('host:kick', { target: id }, (res) => resolve(res.ok ? null : res.reason));
@@ -580,6 +645,12 @@
                 li.appendChild(musicRow);
             }
             riderList.appendChild(li);
+        }
+
+        // A re-render under a keyboard user's fingers must not steal focus.
+        if (refocusSliderId) {
+            const again = document.getElementById(refocusSliderId);
+            if (again) again.focus();
         }
     }
 
@@ -654,11 +725,56 @@
         }
         if (!micSource) {
             const localStream = await navigator.mediaDevices.getUserMedia({
-                audio: { echoCancellation: true, noiseSuppression: true },
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
             });
             micSource = ctx.createMediaStreamSource(localStream);
             micSource.connect(micGainNode);
         }
+    }
+
+    // ---------- Opus SDP tuning ----------
+    // Broadcast music deserves stereo + bitrate headroom; intercom voice gets
+    // DTX so the hotspot carries silence for free. Sections are matched by
+    // msid stream id (not m-line order) so tuning survives track reordering.
+    function tuneOpusSdp(sdp) {
+        if (!sdp || !micDestNode || !musicDestNode) return sdp;
+        const profiles = new Map([
+            [micDestNode.stream.id, 'voice'],
+            [musicDestNode.stream.id, 'music'],
+        ]);
+        const blocks = sdp.split(/(?=m=)/); // [0] = session header, then one block per m-line
+        for (let b = 1; b < blocks.length; b++) {
+            const lines = blocks[b].split(/\r?\n/);
+            if (!lines[0].startsWith('m=audio')) continue;
+
+            // Which of our streams rides on this m-section?
+            let profile = null;
+            for (const line of lines) {
+                const m = /^a=msid:(\S+)/.exec(line);
+                if (m && profiles.has(m[1])) { profile = profiles.get(m[1]); break; }
+            }
+            if (!profile) continue; // recvonly answer path has no msid of ours
+
+            const rtp = lines.find((l) => /^a=rtpmap:\d+ opus\/48000\/2$/.test(l));
+            if (!rtp) continue; // no opus in this section
+            const pt = rtp.split(' ')[0].slice('a=rtpmap:'.length);
+
+            const params = profile === 'music'
+                ? 'stereo=1;maxaveragebitrate=128000'
+                : 'maxaveragebitrate=32000;usedtx=1';
+
+            const idx = lines.findIndex((l) => l.startsWith('a=fmtp:' + pt + ' '));
+            if (idx === -1) {
+                lines.splice(lines.indexOf(rtp) + 1, 0, 'a=fmtp:' + pt + ' ' + params);
+            } else {
+                const kept = lines[idx].slice(('a=fmtp:' + pt + ' ').length)
+                    .split(';').map((s) => s.trim()).filter(Boolean)
+                    .filter((kv) => !/^(stereo|maxaveragebitrate|usedtx|cbr)=/.test(kv));
+                lines[idx] = 'a=fmtp:' + pt + ' ' + kept.concat(params).join(';');
+            }
+            blocks[b] = lines.join('\r\n');
+        }
+        return blocks.join('');
     }
 
     // Add our two broadcast tracks (mic first, then music) to a peer and label
@@ -728,7 +844,9 @@
         pc.onnegotiationneeded = async () => {
             try {
                 w.makingOffer = true;
-                await pc.setLocalDescription();
+                const offer = await pc.createOffer();
+                offer.sdp = tuneOpusSdp(offer.sdp);
+                await pc.setLocalDescription(offer);
                 sendSignal(peerId, 'description', pc.localDescription.toJSON());
             } catch (err) {
                 console.warn('negotiation failed', err);
@@ -795,7 +913,9 @@
                     // Standby riders answer too (recvonly) so offers never dangle;
                     // live riders attach their mic/music before answering.
                     if (state.online && !w.tracksAdded && micDestNode) attachLocalTracks(w, from);
-                    await w.pc.setLocalDescription();
+                    const answer = await w.pc.createAnswer();
+                    answer.sdp = tuneOpusSdp(answer.sdp);
+                    await w.pc.setLocalDescription(answer);
                     sendSignal(from, 'description', w.pc.localDescription.toJSON());
                 }
             } else if (kind === 'candidate') {
@@ -840,6 +960,9 @@
             try {
                 roomStatus.textContent = 'Activating microphone…';
                 await ensureAudioGraph();
+                // Re-apply the current mute/slider state — the gain node may
+                // predate this session (e.g. muted when the last room ended).
+                micGainNode.gain.value = state.muted ? 0 : $('micGain').value;
                 state.online = true;
                 for (const id of state.members.keys()) {
                     if (id === state.myId) continue;
@@ -888,10 +1011,18 @@
     function updateMediaSession() {
         if (!('mediaSession' in navigator)) return;
         try {
-            if (state.online && state.roomCode) {
+            // Local music counts as ongoing media too: a standby rider with
+            // music playing still needs Chrome to hold audio focus with the
+            // screen off, or Android may freeze the tab and stop the music.
+            const player = $('localAudioPlayer');
+            const musicPlaying = !!(player && player.src && !player.paused);
+            if ((state.online && state.roomCode) || musicPlaying) {
+                const title = state.online && state.roomCode
+                    ? `MotoComm — Room ${state.roomCode}`
+                    : ($('trackNameDisplay').textContent || 'MotoComm — Music');
                 navigator.mediaSession.metadata = new MediaMetadata({
-                    title: `MotoComm — Room ${state.roomCode}`,
-                    artist: state.muted ? 'Microphone muted' : 'Live intercom',
+                    title,
+                    artist: state.online ? (state.muted ? 'Microphone muted' : 'Live intercom') : 'Local music',
                     album: `${state.members.size} rider${state.members.size === 1 ? '' : 's'} connected`,
                 });
                 navigator.mediaSession.playbackState = 'playing';
@@ -955,11 +1086,15 @@
         return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
     }
 
+    let currentTrackUrl = null; // blob URL of the loaded track — revoked on switch
+
     function loadTrack(index) {
         if (!audioFiles[index]) return;
         currentTrackIndex = index;
         $('trackNameDisplay').textContent = audioFiles[index].name.replace(/\.[^/.]+$/, '');
-        localAudioPlayer.src = URL.createObjectURL(audioFiles[index]);
+        if (currentTrackUrl) URL.revokeObjectURL(currentTrackUrl);
+        currentTrackUrl = URL.createObjectURL(audioFiles[index]);
+        localAudioPlayer.src = currentTrackUrl;
         $('playPauseBtn').disabled = $('prevBtn').disabled = $('nextBtn').disabled = $('progressBar').disabled = false;
         playlistSelect.value = index;
     }
@@ -1001,7 +1136,11 @@
     });
 
     $('musicFolder').addEventListener('change', (e) => {
-        const files = Array.from(e.target.files).filter((f) => f.type.startsWith('audio/'));
+        // Some Android pickers report an empty MIME type for FLAC/OGG — fall
+        // back to the file extension so tracks aren't silently dropped.
+        const files = Array.from(e.target.files).filter((f) =>
+            f.type.startsWith('audio/') || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba|webm)$/i.test(f.name)
+        );
         if (files.length) {
             audioFiles = files;
             playlistSelect.innerHTML = '';
@@ -1025,9 +1164,21 @@
         const playing = !localAudioPlayer.paused;
         $('playIcon').className = 'ph ' + (playing ? 'ph-pause' : 'ph-play');
         $('playPauseBtn').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+        updateMediaSession(); // standby + music playing still claims audio focus
     }
     localAudioPlayer.addEventListener('play', setPlayIcon);
     localAudioPlayer.addEventListener('pause', setPlayIcon);
+
+    // ---------- PWA: service worker (app-shell cache for instant loads) ----------
+    // Fails quietly on self-signed origins Chrome opened via "proceed anyway";
+    // works once the cert is trusted on the phone, or in the WebView wrapper.
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('/sw.js').catch((err) => {
+                console.info('[MotoComm] Service worker unavailable:', err.message);
+            });
+        });
+    }
 </script>
 </body>
 </html>

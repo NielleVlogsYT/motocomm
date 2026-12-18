@@ -13,7 +13,9 @@ const MAX_ROOM_SIZE = 6;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I/L/O/0/1 (shout-proof)
 // How long a disconnected rider's seat (and voice mesh) is held while their
 // phone has the screen off / is in a tunnel. Rebindable in tests.
-const REJOIN_GRACE_MS = Math.max(0, parseInt(process.env.REJOIN_GRACE_MS, 10) || 120000);
+// `REJOIN_GRACE_MS=0` is honored (seat reaped immediately).
+const graceEnv = parseInt(process.env.REJOIN_GRACE_MS, 10);
+const REJOIN_GRACE_MS = Number.isFinite(graceEnv) ? Math.max(0, graceEnv) : 120000;
 const rooms = new Map(); // code -> { code, hostId, locked, members: Map<socketId, {name, online, rejoinToken}> }
 
 function cleanName(raw) {
@@ -197,8 +199,22 @@ io.on('connection', (socket) => {
         if (!m.rejoinToken || m.rejoinToken !== token) continue;
         clearTimeout(m.reapTimer);
         removeMember(socket, { notifyLeft: true }); // hygiene if this socket was somewhere else
-        room.members.delete(oldId);
-        room.members.set(socket.id, m);
+        // Re-key the seat WITHOUT moving it: the Map's insertion order is the
+        // "longest-standing member" queue used for host promotion, so the
+        // rebinding rider must keep their original position.
+        const rebound = new Map();
+        for (const [id, entry] of room.members) rebound.set(id === oldId ? socket.id : id, entry);
+        room.members = rebound;
+        // If the seat's previous socket is still registered server-side (a
+        // half-open connection this client already abandoned), evict it now:
+        // it must not linger in the room's broadcast channel or fire a late
+        // disconnect against a seat it no longer owns. Nulling roomCode first
+        // makes its disconnect bookkeeping a clean no-op.
+        const stale = io.sockets.sockets.get(oldId);
+        if (stale) {
+          stale.data.roomCode = null;
+          stale.disconnect(true);
+        }
         if (room.hostId === oldId) room.hostId = socket.id;
         socket.data.roomCode = norm;
         socket.join('room:' + norm);
@@ -310,6 +326,9 @@ io.on('connection', (socket) => {
       const s = io.sockets.sockets.get(id);
       if (s) s.data.roomCode = null;
     }
+    // Drop every live socket from the dying room's broadcast channel so no
+    // zombie membership lingers after the registry entry is gone.
+    io.in('room:' + code).socketsLeave('room:' + code);
     rooms.delete(code);
     cb({ ok: true });
     console.log(`Room ${code} ended by host.`);

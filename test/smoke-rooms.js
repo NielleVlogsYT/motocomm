@@ -112,6 +112,40 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const back = await backEvt;
   ok(back.oldId === ghostCreate.selfId && back.id === ghost2.id && back.online === true, 'room told others the rider is back (oldId -> new id)');
 
+  console.log('— rejoin preserves host-promotion seniority —');
+  // The seat rebind must not move the rider to the end of the insertion
+  // order: the first member is always the next host.
+  const sHost = connect();
+  const sCreate = await emit(sHost, 'room:create', { name: 'SH' });
+  const sA = connect();
+  const sAJoin = await emit(sA, 'room:join', { code: sCreate.code, name: 'A' });
+  const sB = connect();
+  await emit(sB, 'room:join', { code: sCreate.code, name: 'B' });
+  sA.disconnect(); // screen off...
+  await sleep(60);
+  const sA2 = connect();
+  const sARe = await emit(sA2, 'room:rejoin', { code: sCreate.code, token: sAJoin.rejoinToken, name: 'A' });
+  ok(sARe.ok && sARe.resumed === true, 'A rebound to the held seat');
+  const promo = waitFor(sA2, 'room:host-changed');
+  sHost.disconnect(); // host crashes — A (older than B) must take over
+  const hc2 = await promo;
+  ok(hc2.newHostId === sA2.id, 'promotion still respects original join order after a rebind');
+  sA2.disconnect();
+  sB.disconnect();
+
+  console.log('— rebind evicts a stale half-open socket —');
+  // Same rider, fresh socket, while the server still lists the old connection
+  // as alive: the rebind must close the abandoned socket so it cannot linger
+  // in the room's broadcast channel.
+  const sOld = connect();
+  const sOldCreate = await emit(sOld, 'room:create', { name: 'ST' });
+  const sNew = connect();
+  const sNewRe = await emit(sNew, 'room:rejoin', { code: sOldCreate.code, token: sOldCreate.rejoinToken, name: 'ST' });
+  ok(sNewRe.ok && sNewRe.resumed === true, 'seat rebound to the new socket');
+  await sleep(80);
+  ok(!sOld.connected, 'stale previous socket evicted by the server');
+  sNew.disconnect();
+
   console.log('— rejoin grace expiry —');
   const wisp = connect();
   const wispCreate = await emit(wisp, 'room:create', { name: 'Wisp' });
