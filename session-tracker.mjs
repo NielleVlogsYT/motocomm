@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SESSION_LOG_FILE = path.join(__dirname, '.session-skills.json');
-const OBSIDIAN_VAULT_PATH = 'C:\\Users\\Doba\\ObsidianVault';
+const OBSIDIAN_VAULT_PATH = 'C:\\Users\\Doba\\Documents\\Obsidian Vault';
 const SKILLS_FOLDER = path.join(OBSIDIAN_VAULT_PATH, 'Skills');
 
 /**
@@ -109,7 +109,12 @@ export function saveSessionSkills() {
     const fileName = `${safeName}.md`;
     const filePath = path.join(SKILLS_FOLDER, fileName);
     
-    // Create skill note
+    // Create skill note (never overwrite an existing note — curated skill
+    // mirrors live here; session notes only fill gaps)
+    if (fs.existsSync(filePath)) {
+      console.log(`⏭️  Skipped (note already exists): ${fileName}`);
+      continue;
+    }
     const frontmatter = `---
 name: ${skill.name}
 description: ${skill.description}
