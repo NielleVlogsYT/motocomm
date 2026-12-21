@@ -1,7 +1,7 @@
 {
     "name":  "motocomm",
-    "version":  "1.4.0",
-    "description":  "Offline-first motorcycle group intercom over a local WiFi hotspot — room-based WebRTC mesh (create/join by 4-letter code) with Socket.io signaling. Survives the phone screen turning off (MediaSession + seat rebind rejoin) and an accidental refresh (sessionStorage seat restore, ?room= invite links).",
+    "version":  "1.5.0",
+    "description":  "Offline-first motorcycle group intercom over a local WiFi hotspot — room-based WebRTC mesh (create/join by 4-letter code) with Socket.io signaling. Survives the phone screen turning off (MediaSession + seat rebind rejoin) and an accidental refresh (sessionStorage seat restore, ?room= invite links). Riders can scan a QR code to join the room.",
     "main":  "server.js",
     "scripts":  {
                     "start":  "node server.js",

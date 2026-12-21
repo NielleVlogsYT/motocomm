@@ -10,12 +10,13 @@ The web client is designed to be wrapped in a fullscreen Android WebView kiosk (
 * **Audio Pipeline:** Web Audio API mixes your microphone and local music into separate streams; each live rider's stream is sent directly to every other live rider (full mesh, `iceServers: []` — host candidates suffice on a shared hotspot). Standby riders can still listen. **Auto-duck:** while a voice analyser detects speech (remote voice streams + your own post-gain mic), every music gain — yours and each rider's — ramps down to a level you set, recovering ~1.5 s after silence; on iOS it falls back to ducking while any rider is live (remote-stream analysis is unreliable there).
 * **Screen-off resilience:** A live intercom is declared to Android via the **MediaSession API**, so Chrome keeps the tab running with the screen off and pins a notification (mute from it without unlocking). If a socket still dies (tunnel, OS kill), the server **holds the rider's seat for 2 minutes** and re-binds it on return (`room:rejoin` + secret token) — peer connections survive untouched and the audio never drops. Past the grace window the rider rejoins as a fresh member and the mesh rebuilds itself.
 * **Refresh resilience:** An accidental refresh no longer dumps you in the lobby — the seat secret rides in `sessionStorage` (tab-scoped, wiped on leave/kick/room-end) and the client silently re-binds on load, landing on standby with one tap to GO LIVE. The URL mirrors the room as `?room=CODE`, so a shared link pre-fills the join form, and the code chip's 📋 button copies that one-tap invite link.
+* **QR invites:** While you're the only rider, the Riders card shows a **scan-to-join QR** encoding the invite link (`…/?room=XXXX`) — a rider's camera lands on the pre-filled lobby, one typed name away from joining. It disappears the moment someone joins and stays reachable anytime via **Show invite QR** (also in a pinch for riders sharing with the next arrival). QR rendering is a vendored single-file encoder (`public/js/qrcode.js`, MIT) so it works fully offline.
 * **Frontend:** Single-page client (`index.html`) with a lobby (create/join) and an in-room bento dashboard: voice button, rider list with host controls, GPS speedometer, and a local music player. Poppins + Phosphor are bundled locally in `public/fonts/` so the UI renders fully offline.
 
 ## 🎛️ How a ride works
 
-1. Host: open `https://<server-ip>:3000` → **Create room** → share the code: tap 📋 to copy a one-tap invite link (`…/?room=XXXX`), or read the 4 letters aloud.
-2. Riders: connect to the same hotspot → open the same address (or the invite link, which pre-fills the code) → **Join room**.
+1. Host: open `https://<server-ip>:3000` → **Create room** → share the code: hold up the **scan-to-join QR** (shown automatically while the room is empty, or tap **Show invite QR**), tap 📋 to copy a one-tap invite link (`…/?room=XXXX`), or read the 4 letters aloud.
+2. Riders: connect to the same hotspot → scan the QR (or open the same address / the invite link, which pre-fills the code) → type your name → **Join room**.
 3. Everyone taps **GO LIVE** to talk. **Mute mic** silences only your outgoing voice; **GO STANDBY** drops you out of the voice mesh entirely (standby riders still hear everyone who is live). In the music card, **Auto-duck music for voices** (on by default) dips your music while anyone talks — the slider underneath sets how low it goes.
 4. Host powers: **Lock room** (no new joins), **remove a rider** (✕ on the rider row), **End for all**.
 5. If the host's browser dies mid-ride, the longest-standing remaining rider is **automatically promoted to host** — the ride continues (promotion waits out the 2-minute rejoin grace window first, so a screen-off host who comes back stays host).
@@ -50,7 +51,10 @@ node server.js
 ├── index.html           # Lobby + room UI, WebRTC mesh, music, speedometer
 ├── server.js            # Room-tracked signaling relay (Termux/PC backend)
 ├── generate-certs.js    # Self-signed SSL certificate generator (pure JS)
+├── public/css/          # Single stylesheet (offline)
+├── public/js/           # Vendored QR encoder (qrcode.js, MIT — no npm dep)
 ├── public/fonts/        # Poppins + Phosphor (bundled, offline)
+├── public/sw.js         # Service worker: app-shell precache + offline
 ├── test/smoke-rooms.js  # Signaling smoke test (npm test)
 ├── package.json
 └── README.md

@@ -14,10 +14,11 @@
  * reached via "proceed anyway" — registration fails quietly there. It works
  * once the cert is trusted on the phone, or in the planned WebView wrapper.
  */
-const CACHE_VERSION = 'motocomm-v1.3.1';
+const CACHE_VERSION = 'motocomm-v1.5.0';
 const APP_SHELL = [
   '/',
   '/css/styles.css',
+  '/js/qrcode.js',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-maskable.svg',
