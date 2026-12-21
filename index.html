@@ -1250,13 +1250,13 @@
     function playNextTrack() {
         if (!audioFiles.length) return;
         loadTrack(currentTrackIndex + 1 < audioFiles.length ? currentTrackIndex + 1 : 0);
-        localAudioPlayer.play();
+        localAudioPlayer.play().catch(() => {}); // autoplay-policy deny (e.g. screen-off auto-advance) is harmless — next gesture retries
     }
     function playPreviousTrack() {
         if (!audioFiles.length) return;
         if (localAudioPlayer.currentTime > 3) { localAudioPlayer.currentTime = 0; return; }
         loadTrack(currentTrackIndex > 0 ? currentTrackIndex - 1 : audioFiles.length - 1);
-        localAudioPlayer.play();
+        localAudioPlayer.play().catch(() => {});
     }
 
     $('nextBtn').addEventListener('click', playNextTrack);
@@ -1300,12 +1300,12 @@
 
     playlistSelect.addEventListener('change', (e) => {
         loadTrack(parseInt(e.target.value, 10));
-        if (!localAudioPlayer.paused) localAudioPlayer.play();
+        if (!localAudioPlayer.paused) localAudioPlayer.play().catch(() => {});
     });
 
     $('playPauseBtn').addEventListener('click', () => {
         if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-        localAudioPlayer.paused ? localAudioPlayer.play() : localAudioPlayer.pause();
+        localAudioPlayer.paused ? localAudioPlayer.play().catch(() => {}) : localAudioPlayer.pause();
     });
 
     function setPlayIcon() {

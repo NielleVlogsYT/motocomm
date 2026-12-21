@@ -109,5 +109,5 @@ npm start         # prints the exact https://<hotspot-ip>:3000 URL
 ### 3. Verify the build
 
 ```bash
-npm test          # 30 smoke tests: rooms, relay, host powers, promotion, teardown, screen-off rejoin
+npm test          # 34 smoke tests: rooms, relay, host powers, promotion, teardown, screen-off rejoin
 ```
