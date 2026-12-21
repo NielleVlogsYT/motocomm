@@ -77,6 +77,9 @@
                 <button id="copyCodeBtn" type="button" class="icon-btn" aria-label="Copy invite link">
                     <i class="ph ph-copy" id="copyIcon" aria-hidden="true"></i>
                 </button>
+                <button id="inviteTopBtn" type="button" class="icon-btn" aria-label="Show invite QR" aria-haspopup="dialog" hidden>
+                    <i class="ph ph-qr-code" aria-hidden="true"></i>
+                </button>
             </div>
             <span id="lockBadge" class="lock-badge" hidden>
                 <i class="ph ph-lock-simple" aria-hidden="true"></i> <span class="lock-text">Locked</span>
@@ -126,6 +129,17 @@
                         <span id="riderCount" class="badge">1 / 6</span></h2>
                     <ul id="riderList" class="rider-list" role="list"></ul>
                     <p id="riderAnnounce" class="sr-only" role="status" aria-live="polite"></p>
+                    <!-- While you're the only room member: scan-to-join QR. Tapping
+                         opens the enlarged invite modal. Once someone joins it
+                         hides — the topbar QR button can always bring it back. -->
+                    <button id="riderInvite" type="button" class="rider-invite" hidden>
+                        <span class="invite-qr" id="inviteQrSmall" aria-hidden="true"></span>
+                        <span class="invite-copy">
+                            <strong>Waiting for riders</strong>
+                            <span>Scan to join <b id="inviteCode">····</b> — or tap to enlarge</span>
+                        </span>
+                        <i class="ph ph-qr-code invite-go" aria-hidden="true"></i>
+                    </button>
                     <div id="hostControls" class="host-controls" hidden>
                         <button id="lockBtn" type="button" class="btn btn-sm">
                             <i class="ph ph-lock-simple" aria-hidden="true"></i> Lock room
@@ -207,7 +221,24 @@
     </div>
 </div>
 
+<!-- ================= INVITE QR MODAL ================= -->
+<div id="inviteOverlay" class="overlay" hidden>
+    <div class="modal modal-invite" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+        <h2 id="inviteTitle"><i class="ph ph-qr-code" aria-hidden="true"></i> Invite riders</h2>
+        <div id="inviteQrLarge" class="invite-qr invite-qr-lg" aria-hidden="true"></div>
+        <p class="invite-code-line">Room <b id="inviteModalCode">····</b> — scan to join</p>
+        <p id="inviteWarn" class="status-line status-warn" hidden></p>
+        <div class="modal-actions">
+            <button id="inviteCopyBtn" class="btn"><i class="ph ph-copy" aria-hidden="true"></i> Copy link</button>
+            <button id="inviteCloseBtn" class="btn btn-primary">Done</button>
+        </div>
+    </div>
+</div>
+
 <script src="/socket.io/socket.io.js"></script>
+<!-- Invite QR encoder — vendored single file (MIT, Kazuhiko Arase), no build step.
+     Defines the global `qrcode()`. Payload is pure ASCII (origin + room code). -->
+<script src="/js/qrcode.js"></script>
 <script>
     'use strict';
 
@@ -477,6 +508,103 @@
     });
 
     // ======================================================
+    // INVITE QR — riders scan it and land on the lobby with the room
+    // pre-filled (?room=CODE), one typed name away from joining.
+    // Shown automatically in the Riders card while you're the only
+    // rider, and reachable anytime via the enlarged modal.
+    // ======================================================
+    const invite = { overlay: $('inviteOverlay'), invoker: null, copyTimer: null, svg: null, payload: null };
+
+    async function copyInviteLink() {
+        if (!state.roomCode) return false;
+        const inviteUrl = `${location.origin}/?room=${state.roomCode}`;
+        try {
+            await navigator.clipboard.writeText(inviteUrl);
+            announce(`Invite link copied (${state.roomCode}) — anyone on the hotspot can open it to join.`);
+            return true;
+        } catch {
+            announce('Copy failed — code is ' + state.roomCode);
+            return false;
+        }
+    }
+
+    function inviteSvg() {
+        if (!state.roomCode || typeof qrcode !== 'function') return ''; // lib missing: copy chip still works
+        const payload = `${location.origin}/?room=${state.roomCode}`;
+        if (invite.payload !== payload) {
+            const qr = qrcode(0, 'M'); // typeNumber 0 = auto version; ECL M for scan reliability
+            qr.addData(payload);       // byte mode — payload is ASCII (origin + room code)
+            qr.make();
+            // Default margin = 4 modules of baked-in white quiet zone (spec).
+            // scalable → viewBox only, CSS sizes it. No alt/title: both QR
+            // containers are aria-hidden and carry visible text instead, and
+            // two rendered copies must not share one DOM id.
+            invite.svg = qr.createSvgTag({ cellSize: 4, scalable: true });
+            invite.payload = payload;
+        }
+        return invite.svg;
+    }
+
+    function renderInvite() {
+        const shareable = !!state.roomCode && !state.locked && !!inviteSvg();
+        // Auto block only while you're the only member; a locked room can't
+        // take new riders, so the block AND the topbar button go away.
+        const showBlock = shareable && state.members.size === 1;
+        $('riderInvite').hidden = !showBlock;
+        $('inviteTopBtn').hidden = !shareable;
+        if (showBlock) {
+            $('inviteCode').textContent = state.roomCode;
+            $('inviteQrSmall').innerHTML = inviteSvg();
+        }
+    }
+
+    function openInvite() {
+        if (!state.roomCode) return;
+        invite.invoker = document.activeElement;
+        $('inviteQrLarge').innerHTML = inviteSvg();
+        $('inviteModalCode').textContent = state.roomCode;
+        // A QR that encodes localhost is a dead end for every other phone.
+        if (/^(localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(location.hostname)) {
+            $('inviteWarn').textContent = 'You opened MotoComm via localhost — other phones can\u2019t scan this. Reopen via this device\u2019s WiFi IP.';
+            $('inviteWarn').hidden = false;
+        } else {
+            $('inviteWarn').hidden = true;
+        }
+        invite.overlay.hidden = false;
+        $('inviteCloseBtn').focus();
+    }
+
+    function closeInvite() {
+        invite.overlay.hidden = true;
+        if (invite.invoker && document.contains(invite.invoker)) invite.invoker.focus();
+        invite.invoker = null;
+    }
+
+    $('riderInvite').addEventListener('click', openInvite);
+    $('inviteTopBtn').addEventListener('click', openInvite);
+    $('inviteCloseBtn').addEventListener('click', () => closeInvite());
+    invite.overlay.addEventListener('click', (e) => { if (e.target === invite.overlay) closeInvite(); });
+    invite.overlay.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { closeInvite(); return; }
+        if (e.key === 'Tab') { // trap focus between the two buttons
+            e.preventDefault();
+            ($('inviteCloseBtn') === document.activeElement ? $('inviteCopyBtn') : $('inviteCloseBtn')).focus();
+        }
+    });
+
+    $('inviteCopyBtn').addEventListener('click', async () => {
+        if (!(await copyInviteLink())) return;
+        const b = $('inviteCopyBtn');
+        b.classList.add('is-copied');
+        b.innerHTML = '<i class="ph ph-check" aria-hidden="true"></i> Copied';
+        clearTimeout(invite.copyTimer);
+        invite.copyTimer = setTimeout(() => {
+            b.classList.remove('is-copied');
+            b.innerHTML = '<i class="ph ph-copy" aria-hidden="true"></i> Copy link';
+        }, 1800);
+    });
+
+    // ======================================================
     // LOBBY
     // ======================================================
     $('serverUrl').textContent = `https://${location.host}`;
@@ -584,6 +712,7 @@
         state.members.clear();
         state.roomCode = null; state.rejoinToken = null; state.hostId = null; state.isHost = false; state.locked = false;
         state.online = false; state.muted = false;
+        closeInvite(); // room can end while the invite QR is on screen
         // Leaving (or being removed, or the room ending) must not survive a
         // refresh — only an ACCIDENTAL drop should put us back in a room.
         clearSession();
@@ -638,14 +767,7 @@
         // message, it joins the room in one tap (?room=ABCD pre-fills the
         // join form). The 4-letter code still rides inside the link and on
         // the code chip for manual entry.
-        const invite = `${location.origin}/?room=${state.roomCode}`;
-        try {
-            await navigator.clipboard.writeText(invite);
-            announce(`Invite link copied (${state.roomCode}) — anyone on the hotspot can open it to join.`);
-        } catch {
-            announce('Copy failed — code is ' + state.roomCode);
-            return;
-        }
+        if (!(await copyInviteLink())) return;
         $('copyIcon').className = 'ph ph-check';
         $('copyCodeBtn').classList.add('is-copied');
         $('copyCodeBtn').setAttribute('aria-label', 'Invite link copied');
@@ -714,6 +836,7 @@
 
     socket.on('room:locked', ({ locked }) => {
         state.locked = locked;
+        if (locked) closeInvite(); // a locked room can't take scans — drop the QR
         renderRoom();
         announce(locked ? 'Room locked — no new riders can join.' : 'Room unlocked.');
     });
@@ -842,6 +965,8 @@
         }
         const refocusSliderId = (active && active.classList && active.classList.contains('rider-music-slider'))
             ? active.id : null;
+
+        renderInvite();
 
         $('lockBadge').hidden = !state.locked;
         $('hostControls').hidden = !state.isHost;
