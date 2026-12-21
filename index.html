@@ -165,6 +165,15 @@
                         <input type="range" id="progressBar" value="0" max="100" step="0.1" disabled aria-label="Seek position">
                         <span id="durationDisplay">0:00</span>
                     </div>
+                    <div class="duck-row" aria-labelledby="duckToggle">
+                        <button id="duckToggle" class="btn btn-sm duck-toggle" aria-pressed="true">
+                            <i class="ph ph-speaker-high" aria-hidden="true"></i> Auto-duck music for voices
+                        </button>
+                        <div class="slider-row" id="duckLevelRow">
+                            <label for="duckLevel">While someone talks, duck music to <output id="duckLevelVal" for="duckLevel">25%</output></label>
+                            <input type="range" id="duckLevel" min="0" max="1" step="0.05" value="0.25" aria-label="Ducked music level">
+                        </div>
+                    </div>
                     <audio id="localAudioPlayer" class="local-audio"></audio>
                 </div>
             </div>
@@ -236,10 +245,125 @@
         saveMusicLevels();
         for (const [id, w] of state.peers) {
             if (w.musicGain && (state.members.get(id) || {}).name === name) {
-                w.musicGain.gain.value = level;
+                rampMusicGain(w.musicGain, level);
             }
         }
     }
+
+    // ======================================================
+    // AUTO-DUCKING — music yields while someone is talking
+    // Sidechain: an AnalyserNode watches every live voice — remote voice
+    // streams and my own post-gain mic (so a muted mic can never duck).
+    // Speech ramps EVERY music gain (mine + each rider's) down to the
+    // ducked level; ~1.5 s of silence ramps it back up. Voice is never
+    // touched. iOS Safari cannot analyse REMOTE streams reliably, so on
+    // iOS it falls back to presence mode: duck while any rider is live.
+    // ======================================================
+    const DUCK_KEY = 'motocomm.ducking';
+    const DUCK_HOLD_MS = 1500;    // keep music low this long after the last speech
+    const DUCK_RAMP_S = 0.12;     // gain ramp time constant (click-free)
+    const DUCK_POLL_MS = 100;
+    const DUCK_THRESHOLD = 0.015; // RMS that counts as speech (AGC'd mic, DTX'd silence)
+
+    function loadDuckSettings() {
+        try {
+            const v = JSON.parse(localStorage.getItem(DUCK_KEY)) || {};
+            return {
+                enabled: v.enabled !== false,
+                level: (typeof v.level === 'number' && v.level >= 0 && v.level <= 1) ? v.level : 0.25,
+            };
+        } catch { return { enabled: true, level: 0.25 }; }
+    }
+    function saveDuckSettings() {
+        try { localStorage.setItem(DUCK_KEY, JSON.stringify(duck)); } catch { /* private mode: session-only */ }
+    }
+    const duck = loadDuckSettings();
+    // iPhones/iPads: Web Audio from remote streams is historically silent, so
+    // analysers would never fire — duck on presence (any live rider) instead.
+    const DUCK_SIDECHAIN = !/iPad|iPhone|iPod/.test(navigator.userAgent)
+        && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+    const duckCtl = { ducked: false, lastVoiceTs: 0, micAnalyser: null, buf: null };
+
+    function duckFactor() {
+        return (duck.enabled && duckCtl.ducked) ? duck.level : 1;
+    }
+    // One ramp helper for every music gain in the app — cancels pending ramps
+    // first so rapid speech/silence flips never fight each other.
+    function rampMusicGain(gainNode, base) {
+        if (!gainNode || !audioCtx) return;
+        const t = audioCtx.currentTime;
+        gainNode.gain.cancelScheduledValues(t);
+        gainNode.gain.setTargetAtTime(base * duckFactor(), t, DUCK_RAMP_S);
+    }
+    function applyDuckToGains() {
+        rampMusicGain(musicGainNode, parseFloat($('musicVolume').value));
+        for (const [id, w] of state.peers) {
+            if (w.musicGain) rampMusicGain(w.musicGain, peerMusicLevel((state.members.get(id) || {}).name));
+        }
+    }
+    function analyserRms(analyser) {
+        if (!analyser) return 0;
+        if (!duckCtl.buf || duckCtl.buf.length !== analyser.fftSize) duckCtl.buf = new Float32Array(analyser.fftSize);
+        if (analyser.getFloatTimeDomainData) {
+            analyser.getFloatTimeDomainData(duckCtl.buf);
+        } else {
+            const b = new Uint8Array(analyser.fftSize); // very old Safari fallback
+            analyser.getByteTimeDomainData(b);
+            let s = 0;
+            for (let i = 0; i < b.length; i++) { const d = (b[i] - 128) / 128; s += d * d; }
+            return Math.sqrt(s / b.length);
+        }
+        let sum = 0;
+        for (let i = 0; i < duckCtl.buf.length; i++) sum += duckCtl.buf[i] * duckCtl.buf[i];
+        return Math.sqrt(sum / duckCtl.buf.length);
+    }
+    function pollDucking() {
+        if (!duck.enabled || !audioCtx) return;
+        let speaking = false;
+        if (DUCK_SIDECHAIN) {
+            if (analyserRms(duckCtl.micAnalyser) > DUCK_THRESHOLD) speaking = true;
+            if (!speaking) {
+                for (const w of state.peers.values()) {
+                    if (w.voiceAnalyser && analyserRms(w.voiceAnalyser) > DUCK_THRESHOLD) { speaking = true; break; }
+                }
+            }
+        } else {
+            // presence mode: any live rider (me included) means a conversation
+            for (const m of state.members.values()) if (m.online) { speaking = true; break; }
+        }
+        if (speaking) duckCtl.lastVoiceTs = performance.now();
+        const shouldDuck = performance.now() - duckCtl.lastVoiceTs < DUCK_HOLD_MS;
+        if (shouldDuck !== duckCtl.ducked) {
+            duckCtl.ducked = shouldDuck;
+            applyDuckToGains();
+        }
+    }
+    setInterval(pollDucking, DUCK_POLL_MS);
+
+    // ---------- Ducking controls (music card) ----------
+    function renderDuckUi() {
+        $('duckToggle').setAttribute('aria-pressed', String(duck.enabled));
+        $('duckLevelRow').hidden = !duck.enabled;
+    }
+    $('duckToggle').addEventListener('click', () => {
+        duck.enabled = !duck.enabled;
+        saveDuckSettings();
+        renderDuckUi();
+        // Re-arm the state machine: re-enabling mid-speech must re-duck on
+        // the next poll tick, and re-enabling in silence must not coast on a
+        // stale ducked flag from before the switch-off.
+        duckCtl.ducked = false;
+        duckCtl.lastVoiceTs = 0;
+        applyDuckToGains();
+    });
+    $('duckLevel').addEventListener('input', (e) => {
+        duck.level = parseFloat(e.target.value);
+        $('duckLevelVal').textContent = Math.round(duck.level * 100) + '%';
+        saveDuckSettings();
+        applyDuckToGains();
+    });
+    renderDuckUi();
 
     // ======================================================
     // CONFIRM MODAL (destructive actions) — focus-trapped dialog
@@ -717,11 +841,19 @@
             micGainNode.connect(micDestNode);
 
             musicGainNode = ctx.createGain();
-            musicGainNode.gain.value = $('musicVolume').value;
+            musicGainNode.gain.value = $('musicVolume').value * duckFactor();
             const musicSourceNode = ctx.createMediaElementSource($('localAudioPlayer'));
             musicSourceNode.connect(musicGainNode);
             musicGainNode.connect(musicDestNode);   // to the room, as its own track
             musicGainNode.connect(ctx.destination); // to my own headphones
+
+            // Ducking tap: POST-gain, so a muted mic reads silence and can
+            // never duck the music while you're not talking to the room.
+            if (DUCK_SIDECHAIN && !duckCtl.micAnalyser) {
+                duckCtl.micAnalyser = ctx.createAnalyser();
+                duckCtl.micAnalyser.fftSize = 512;
+                micGainNode.connect(duckCtl.micAnalyser);
+            }
         }
         if (!micSource) {
             const localStream = await navigator.mediaDevices.getUserMedia({
@@ -809,13 +941,25 @@
                 w.audioEl.srcObject = stream;
                 w.audioEl.play().catch(() => {}); // next user gesture will retry
             }
+            // Ducking tap on their voice (analysis only — the <audio> element
+            // stays the playback path). Re-tapped if the stream is rebuilt.
+            if (DUCK_SIDECHAIN) {
+                const ctx = ensureAudioContext();
+                if (!w.voiceAnalyser) {
+                    w.voiceAnalyser = ctx.createAnalyser();
+                    w.voiceAnalyser.fftSize = 512;
+                }
+                if (w.voiceAnalyserSrc) { try { w.voiceAnalyserSrc.disconnect(); } catch { /* old stream gone */ } }
+                w.voiceAnalyserSrc = ctx.createMediaStreamSource(stream);
+                w.voiceAnalyserSrc.connect(w.voiceAnalyser);
+            }
             return;
         }
         const ctx = ensureAudioContext();
         if (w.musicSrc) { try { w.musicSrc.disconnect(); } catch { /* already gone */ } }
         if (!w.musicGain) {
             w.musicGain = ctx.createGain();
-            w.musicGain.gain.value = peerMusicLevel((state.members.get(peerId) || {}).name);
+            w.musicGain.gain.value = peerMusicLevel((state.members.get(peerId) || {}).name) * duckFactor();
             w.musicGain.connect(ctx.destination);
         }
         w.musicSrc = ctx.createMediaStreamSource(stream);
@@ -836,6 +980,8 @@
             unclassified: [],    // streams that arrived before the meta signal
             musicSrc: null,      // remote music source node
             musicGain: null,     // per-peer music gain — what I hear from THIS rider
+            voiceAnalyser: null, // ducking analysis tap on their voice stream
+            voiceAnalyserSrc: null,
         };
 
         pc.onicecandidate = (e) => {
@@ -895,6 +1041,8 @@
         if (w.audioEl) w.audioEl.remove();
         if (w.musicSrc) { try { w.musicSrc.disconnect(); } catch { /* already gone */ } }
         if (w.musicGain) { try { w.musicGain.disconnect(); } catch { /* already gone */ } }
+        if (w.voiceAnalyserSrc) { try { w.voiceAnalyserSrc.disconnect(); } catch { /* already gone */ } }
+        if (w.voiceAnalyser) { try { w.voiceAnalyser.disconnect(); } catch { /* already gone */ } }
         state.peers.delete(peerId);
     }
 
@@ -1042,7 +1190,7 @@
         $('micGainVal').textContent = Math.round(e.target.value * 100) + '%';
     });
     $('musicVolume').addEventListener('input', (e) => {
-        if (musicGainNode) musicGainNode.gain.value = e.target.value;
+        if (musicGainNode) rampMusicGain(musicGainNode, parseFloat(e.target.value));
         $('musicVolVal').textContent = Math.round(e.target.value * 100) + '%';
     });
 

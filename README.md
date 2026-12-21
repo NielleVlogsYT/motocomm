@@ -7,7 +7,7 @@ The web client is designed to be wrapped in a fullscreen Android WebView kiosk (
 ## 📐 Architecture Overview
 
 * **Rooms & Signaling:** A local Node.js server (Express + Socket.io) tracks rooms (code, host, lock state, members) and **relays WebRTC signaling point-to-point** — offers/answers/ICE candidates only ever travel between two members of the same room. The server never touches audio.
-* **Audio Pipeline:** Web Audio API mixes your microphone and local music into separate streams; each live rider's stream is sent directly to every other live rider (full mesh, `iceServers: []` — host candidates suffice on a shared hotspot). Standby riders can still listen.
+* **Audio Pipeline:** Web Audio API mixes your microphone and local music into separate streams; each live rider's stream is sent directly to every other live rider (full mesh, `iceServers: []` — host candidates suffice on a shared hotspot). Standby riders can still listen. **Auto-duck:** while a voice analyser detects speech (remote voice streams + your own post-gain mic), every music gain — yours and each rider's — ramps down to a level you set, recovering ~1.5 s after silence; on iOS it falls back to ducking while any rider is live (remote-stream analysis is unreliable there).
 * **Screen-off resilience:** A live intercom is declared to Android via the **MediaSession API**, so Chrome keeps the tab running with the screen off and pins a notification (mute from it without unlocking). If a socket still dies (tunnel, OS kill), the server **holds the rider's seat for 2 minutes** and re-binds it on return (`room:rejoin` + secret token) — peer connections survive untouched and the audio never drops. Past the grace window the rider rejoins as a fresh member and the mesh rebuilds itself.
 * **Frontend:** Single-page client (`index.html`) with a lobby (create/join) and an in-room bento dashboard: voice button, rider list with host controls, GPS speedometer, and a local music player. Poppins + Phosphor are bundled locally in `public/fonts/` so the UI renders fully offline.
 
@@ -15,7 +15,7 @@ The web client is designed to be wrapped in a fullscreen Android WebView kiosk (
 
 1. Host: open `https://<server-ip>:3000` → **Create room** → share the 4-letter code (shown top-left, tap 📋 to copy).
 2. Riders: connect to the same hotspot → open the same address → **Join room** → enter the code.
-3. Everyone taps **GO LIVE** to talk. **Mute mic** silences only your outgoing voice; **GO STANDBY** drops you out of the voice mesh entirely (standby riders still hear everyone who is live).
+3. Everyone taps **GO LIVE** to talk. **Mute mic** silences only your outgoing voice; **GO STANDBY** drops you out of the voice mesh entirely (standby riders still hear everyone who is live). In the music card, **Auto-duck music for voices** (on by default) dips your music while anyone talks — the slider underneath sets how low it goes.
 4. Host powers: **Lock room** (no new joins), **remove a rider** (✕ on the rider row), **End for all**.
 5. If the host's browser dies mid-ride, the longest-standing remaining rider is **automatically promoted to host** — the ride continues (promotion waits out the 2-minute rejoin grace window first, so a screen-off host who comes back stays host).
 

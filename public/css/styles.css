@@ -329,6 +329,12 @@ select {
 /* Hidden <audio> element that powers playback + mixing */
 .local-audio { display: none; }
 
+/* Auto-duck: music yields while riders talk */
+.duck-row { display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+.duck-toggle { align-self: flex-start; }
+.duck-toggle[aria-pressed="true"] { border-color: rgba(29, 185, 84, 0.55); color: var(--accent-text); }
+.duck-row .slider-row[hidden] { display: none; } /* .slider-row's display:flex would beat [hidden] */
+
 /* ============ 11. SLIDERS (glove-friendly) ============ */
 .slider-row { display: flex; flex-direction: column; gap: 6px; }
 .slider-label { font-size: 0.82rem; font-weight: 600; display: flex; justify-content: space-between; }
