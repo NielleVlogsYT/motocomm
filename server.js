@@ -361,6 +361,9 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 3000;
 const detectedIP = getLocalIPAddress();
 
+// Exported so the smoke test can await the bind and read the chosen port.
+module.exports = server;
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`===================================================`);
   console.log(`🏍️  MotoComm Local Server Successfully Deployed Offline!`);
