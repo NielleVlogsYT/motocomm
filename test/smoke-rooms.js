@@ -1,22 +1,25 @@
 // Smoke test for room-based signaling (run: npm test)
-// Spins up the real HTTPS server on :3443 and drives it with socket.io-client.
+// Spins up the real HTTPS server on an ephemeral port and drives it with
+// socket.io-client. Generates dev certs first if they are missing, so a
+// fresh clone passes `npm test` without running `npm run certs`.
 const { io } = require('socket.io-client');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
-process.env.PORT = '3443';
 process.env.REJOIN_GRACE_MS = '400'; // short grace window so expiry tests run fast
-require('../server.js');
 
-const URL = 'https://localhost:3443';
+// Certs are gitignored; server.js reads them unconditionally. A fresh clone
+// would otherwise crash with ENOENT before a single assertion runs.
+const KEY = path.join(__dirname, '..', 'server.key');
+const CRT = path.join(__dirname, '..', 'server.crt');
+
 const agent = new https.Agent({ rejectUnauthorized: false });
 let passed = 0, failed = 0;
 function ok(cond, label) {
   if (cond) { passed++; console.log('  ✓ ' + label); }
   else { failed++; console.log('  ✗ FAIL: ' + label); }
 }
-const connect = () => io(URL, { agent, transports: ['websocket'], rejectUnauthorized: false });
 const emit = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res));
 const waitFor = (sock, ev, timeoutMs = 4000) =>
   new Promise((res, rej) => {
@@ -26,7 +29,28 @@ const waitFor = (sock, ev, timeoutMs = 4000) =>
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
-  await sleep(400); // let the server bind
+  if (!fs.existsSync(KEY) || !fs.existsSync(CRT)) {
+    const selfsigned = require('selfsigned'); // promise-based in v5 — await it
+    const pems = await selfsigned.generate([{ name: 'commonName', value: 'localhost' }], { days: 365 });
+    fs.writeFileSync(KEY, pems.private);
+    fs.writeFileSync(CRT, pems.cert);
+    console.log('(generated self-signed dev certs — `npm run certs` regenerates them)');
+  }
+
+  // Port 0 = OS-assigned ephemeral port: `npm test` never collides with a
+  // server that is already running on :3443 (or any other port).
+  process.env.PORT = '0';
+  const server = require('../server.js');
+
+  // Wait for the real bind instead of guessing a sleep, then aim the client
+  // at the port the OS actually handed us.
+  await new Promise((res, rej) => {
+    if (server.listening) return res();
+    server.once('listening', res);
+    server.once('error', rej);
+  });
+  const URL = `https://localhost:${server.address().port}`;
+  const connect = () => io(URL, { agent, transports: ['websocket'], rejectUnauthorized: false });
 
   console.log('— room lifecycle —');
   const host = connect();
@@ -142,7 +166,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const sNew = connect();
   const sNewRe = await emit(sNew, 'room:rejoin', { code: sOldCreate.code, token: sOldCreate.rejoinToken, name: 'ST' });
   ok(sNewRe.ok && sNewRe.resumed === true, 'seat rebound to the new socket');
-  await sleep(80);
+  await sleep(200); // eviction + close must propagate to the old client
   ok(!sOld.connected, 'stale previous socket evicted by the server');
   sNew.disconnect();
 
@@ -150,7 +174,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const wisp = connect();
   const wispCreate = await emit(wisp, 'room:create', { name: 'Wisp' });
   wisp.disconnect();
-  await sleep(650); // 400 ms grace + buffer
+  await sleep(1000); // 400 ms grace + slack for slow machines (timers never fire early)
   const probe = connect();
   const probeJoin = await emit(probe, 'room:join', { code: wispCreate.code, name: 'Probe' });
   ok(probeJoin.ok === false, 'expired seat is reaped and the empty room closes');
@@ -161,7 +185,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const lateMateJoin = await emit(lateMate, 'room:join', { code: lateCreate.code, name: 'Mate-L' });
   const lateLeft = waitFor(lateHost, 'room:member-left', 2000);
   lateMate.disconnect();
-  await sleep(650);
+  await sleep(1000); // seat must be reaped before the fresh-join fallback assert
   const leftEvt = await lateLeft;
   ok(leftEvt.id === lateMateJoin.selfId, 'expired seat broadcasts member-left after the grace window');
 

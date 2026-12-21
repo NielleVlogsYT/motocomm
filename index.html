@@ -17,52 +17,52 @@
     <link rel="apple-touch-icon" href="/icons/icon.svg">
 </head>
 <body>
-<a class="skip-link" href="#mainView">Skip to content</a>
+<a class="skip-link" id="skipLink" href="#mainView">Skip to content</a>
 
 <div class="container">
 
     <!-- ================= LOBBY ================= -->
     <section id="lobbyScreen" aria-labelledby="lobbyTitle">
         <header class="app-header">
-            <h1 id="lobbyTitle">Moto<span>Comm</span></h1>
+            <h1 id="lobbyTitle" tabindex="-1">Moto<span>Comm</span></h1>
             <p class="tagline">Offline group intercom — no internet, no accounts</p>
         </header>
 
         <p class="net-hint">
             <i class="ph ph-wifi-high" aria-hidden="true"></i>
-            <span>Everyone joins the <b>same WiFi hotspot</b>, then opens <b id="serverUrl">this address</b> in a browser. Nothing leaves your network.</span>
+            <span>Everyone joins the <b>same WiFi hotspot</b>, then opens <b id="serverUrl">this address</b> in a browser.<span id="loopbackNote"></span> Nothing leaves your network.</span>
         </p>
 
-        <main id="mainView">
+        <main id="mainView" tabindex="-1">
             <div class="lobby-cols">
-                <div class="card" aria-labelledby="createHeading">
+                <form id="createForm" class="card" aria-labelledby="createHeading" novalidate>
                     <h2 id="createHeading"><i class="ph ph-broadcast" aria-hidden="true"></i> Start a room</h2>
                     <div class="slider-row">
                         <label for="hostName">Your name</label>
-                        <input type="text" id="hostName" maxlength="24" placeholder="e.g. Dennes" autocomplete="nickname">
+                        <input type="text" id="hostName" maxlength="24" placeholder="e.g. Dennes" autocomplete="nickname" enterkeyhint="go">
                     </div>
-                    <button id="createRoomBtn" class="btn btn-primary btn-xl">
+                    <button id="createRoomBtn" type="submit" class="btn btn-primary btn-xl">
                         <i class="ph ph-users-three" aria-hidden="true"></i> Create room
                     </button>
-                </div>
+                </form>
 
-                <div class="card" aria-labelledby="joinHeading">
+                <form id="joinForm" class="card" aria-labelledby="joinHeading" novalidate>
                     <h2 id="joinHeading"><i class="ph ph-plus" aria-hidden="true"></i> Join a room</h2>
                     <div class="slider-row">
                         <label for="joinCode">Room code (4 characters)</label>
                         <input type="text" id="joinCode" class="code-input" maxlength="4"
-                               placeholder="····" inputmode="latin" autocapitalize="characters"
-                               autocomplete="off" spellcheck="false" aria-describedby="codeHint">
-                        <span id="codeHint" class="sr-only">Type the four letter code the host shared with you</span>
+                               placeholder="····" inputmode="text" autocapitalize="characters"
+                               autocomplete="off" spellcheck="false" enterkeyhint="go" aria-describedby="codeHint">
+                        <span id="codeHint" class="sr-only">Type the four-character code the host shared with you. Codes never contain 0, 1, O, I or L.</span>
                     </div>
                     <div class="slider-row">
                         <label for="joinName">Your name</label>
-                        <input type="text" id="joinName" maxlength="24" placeholder="e.g. Marco" autocomplete="nickname">
+                        <input type="text" id="joinName" maxlength="24" placeholder="e.g. Marco" autocomplete="nickname" enterkeyhint="go">
                     </div>
-                    <button id="joinRoomBtn" class="btn btn-primary btn-xl">
+                    <button id="joinRoomBtn" type="submit" class="btn btn-primary btn-xl">
                         <i class="ph ph-sign-out" aria-hidden="true"></i> Join room
                     </button>
-                </div>
+                </form>
             </div>
             <p id="lobbyStatus" class="status-line" role="status" aria-live="polite"></p>
         </main>
@@ -70,37 +70,43 @@
 
     <!-- ================= ROOM ================= -->
     <section id="roomScreen" hidden aria-labelledby="roomHeading">
-        <div class="room-topbar">
+        <header class="room-topbar">
             <div class="code-chip">
-                <span class="code-label">ROOM</span>
+                <span class="code-label" id="codeLabel">ROOM</span>
                 <span class="code-value" id="roomCodeText" aria-label="Room code">····</span>
-                <button id="copyCodeBtn" class="icon-btn" aria-label="Copy room code">
-                    <i class="ph ph-copy" aria-hidden="true"></i>
+                <button id="copyCodeBtn" type="button" class="icon-btn" aria-label="Copy invite link">
+                    <i class="ph ph-copy" id="copyIcon" aria-hidden="true"></i>
                 </button>
             </div>
             <span id="lockBadge" class="lock-badge" hidden>
-                <i class="ph ph-lock-simple" aria-hidden="true"></i> Locked
+                <i class="ph ph-lock-simple" aria-hidden="true"></i> <span class="lock-text">Locked</span>
             </span>
-            <button id="leaveBtn" class="btn btn-sm room-topbar-leave">
+            <button id="leaveBtn" type="button" class="btn btn-sm room-topbar-leave">
                 <i class="ph ph-sign-out" aria-hidden="true"></i> Leave
             </button>
-        </div>
+        </header>
 
-        <h1 id="roomHeading" class="sr-only">MotoComm room</h1>
+        <h1 id="roomHeading" class="sr-only" tabindex="-1">MotoComm room</h1>
 
-        <main aria-label="Room controls">
+        <!-- Fixed toast shown when the signaling socket drops or comes back -->
+        <p id="connBanner" class="conn-banner" role="status" aria-live="assertive" hidden>
+            <i class="ph ph-wifi-high" aria-hidden="true"></i>
+            <span id="connBannerText">Connection lost — reconnecting…</span>
+        </p>
+
+        <main id="roomMain" tabindex="-1" aria-label="Room controls">
             <div class="bento">
 
                 <!-- VOICE -->
-                <div class="card card-voice span-2" aria-labelledby="voiceHeading">
+                <div class="card card-voice" aria-labelledby="voiceHeading">
                     <h2 id="voiceHeading" class="sr-only">Voice intercom</h2>
-                    <button id="voiceBtn" class="voice-btn" aria-pressed="false">
+                    <button id="voiceBtn" type="button" class="voice-btn" data-live="false">
                         <i class="ph ph-microphone" id="voiceIcon" aria-hidden="true"></i>
                         <span class="voice-label" id="voiceLabel">GO LIVE</span>
                     </button>
                     <p id="roomStatus" class="status-line" role="status" aria-live="polite">Standby — go live when ready</p>
                     <div class="voice-row">
-                        <button id="muteBtn" class="btn" aria-pressed="false" hidden>
+                        <button id="muteBtn" type="button" class="btn" aria-pressed="false" hidden>
                             <i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic
                         </button>
                     </div>
@@ -115,16 +121,16 @@
                 </div>
 
                 <!-- RIDERS -->
-                <div class="card" aria-labelledby="ridersHeading">
+                <div class="card card-riders" aria-labelledby="ridersHeading">
                     <h2 id="ridersHeading"><i class="ph ph-users-three" aria-hidden="true"></i> Riders
                         <span id="riderCount" class="badge">1 / 6</span></h2>
                     <ul id="riderList" class="rider-list" role="list"></ul>
                     <p id="riderAnnounce" class="sr-only" role="status" aria-live="polite"></p>
                     <div id="hostControls" class="host-controls" hidden>
-                        <button id="lockBtn" class="btn btn-sm" aria-pressed="false">
+                        <button id="lockBtn" type="button" class="btn btn-sm">
                             <i class="ph ph-lock-simple" aria-hidden="true"></i> Lock room
                         </button>
-                        <button id="endRoomBtn" class="btn btn-sm btn-ghost-danger">
+                        <button id="endRoomBtn" type="button" class="btn btn-sm btn-ghost-danger">
                             <i class="ph ph-prohibit" aria-hidden="true"></i> End for all
                         </button>
                     </div>
@@ -133,19 +139,24 @@
                 <!-- SPEEDO -->
                 <div class="card card-speed" aria-labelledby="speedHeading">
                     <h2 id="speedHeading"><i class="ph ph-gauge" aria-hidden="true"></i> Speed</h2>
-                    <div class="speed-value" id="speedDisplay" aria-live="off">0</div>
+                    <div class="speed-value is-empty" id="speedDisplay" aria-live="off">—</div>
                     <div class="speed-unit"><i class="ph ph-gauge" aria-hidden="true"></i> KM/H — GPS</div>
+                    <p id="speedStatus" class="speed-status" role="status" aria-live="polite">Waiting for GPS…</p>
                 </div>
 
                 <!-- MUSIC (stays local; mixed into your broadcast) -->
-                <div class="card span-2" aria-labelledby="musicHeading">
+                <div class="card card-music" aria-labelledby="musicHeading">
                     <h2 id="musicHeading"><i class="ph ph-music-notes" aria-hidden="true"></i> Your music
-                        <span class="badge badge-standby">Local</span></h2>
+                        <span class="badge">On device</span></h2>
                     <div class="file-loaders">
-                        <label for="musicFile" class="file-label"><i class="ph ph-music-notes" aria-hidden="true"></i> Load track</label>
-                        <input type="file" id="musicFile" accept="audio/*">
-                        <label for="musicFolder" class="file-label"><i class="ph ph-plus" aria-hidden="true"></i> Load folder</label>
-                        <input type="file" id="musicFolder" webkitdirectory directory multiple>
+                        <label class="file-label" for="musicFile">
+                            <i class="ph ph-music-notes" aria-hidden="true"></i> Load track
+                            <input type="file" id="musicFile" class="file-input" accept="audio/*">
+                        </label>
+                        <label class="file-label" for="musicFolder">
+                            <i class="ph ph-plus" aria-hidden="true"></i> Load folder
+                            <input type="file" id="musicFolder" class="file-input" webkitdirectory directory multiple>
+                        </label>
                     </div>
                     <select id="playlist" aria-label="Playlist"></select>
                     <div class="track-info">
@@ -156,9 +167,9 @@
                         </div>
                     </div>
                     <div class="media-controls">
-                        <button id="prevBtn" class="ctrl-btn" disabled aria-label="Previous track"><i class="ph ph-skip-back" aria-hidden="true"></i></button>
-                        <button id="playPauseBtn" class="ctrl-btn play-btn" disabled aria-label="Play or pause"><i class="ph ph-play" id="playIcon" aria-hidden="true"></i></button>
-                        <button id="nextBtn" class="ctrl-btn" disabled aria-label="Next track"><i class="ph ph-skip-forward" aria-hidden="true"></i></button>
+                        <button id="prevBtn" type="button" class="ctrl-btn" disabled aria-label="Previous track"><i class="ph ph-skip-back" aria-hidden="true"></i></button>
+                        <button id="playPauseBtn" type="button" class="ctrl-btn play-btn" disabled aria-label="Play or pause"><i class="ph ph-play" id="playIcon" aria-hidden="true"></i></button>
+                        <button id="nextBtn" type="button" class="ctrl-btn" disabled aria-label="Next track"><i class="ph ph-skip-forward" aria-hidden="true"></i></button>
                     </div>
                     <div class="progress-container">
                         <span id="currentTimeDisplay">0:00</span>
@@ -166,11 +177,13 @@
                         <span id="durationDisplay">0:00</span>
                     </div>
                     <div class="duck-row" aria-labelledby="duckToggle">
-                        <button id="duckToggle" class="btn btn-sm duck-toggle" aria-pressed="true">
-                            <i class="ph ph-speaker-high" aria-hidden="true"></i> Auto-duck music for voices
+                        <button id="duckToggle" type="button" class="btn btn-sm duck-toggle" aria-pressed="true">
+                            <i class="ph ph-speaker-high" aria-hidden="true"></i>
+                            <span>Auto-duck for voices</span>
+                            <span class="toggle-state" id="duckState" aria-hidden="true">On</span>
                         </button>
                         <div class="slider-row" id="duckLevelRow">
-                            <label for="duckLevel">While someone talks, duck music to <output id="duckLevelVal" for="duckLevel">25%</output></label>
+                            <label for="duckLevel">While voices talk, lower to <output id="duckLevelVal" for="duckLevel">25%</output></label>
                             <input type="range" id="duckLevel" min="0" max="1" step="0.05" value="0.25" aria-label="Ducked music level">
                         </div>
                     </div>
@@ -209,6 +222,55 @@
         peers: new Map(),            // id -> peer wrapper (perfect negotiation)
         musicLevels: loadMusicLevels(), // rider name -> level I hear their music at (0..1)
     };
+
+    // ======================================================
+    // REFRESH-PROOF SESSION (sessionStorage)
+    // A refresh wipes this page's JS, but the server still holds our seat
+    // (rejoin token + grace window). Saving the seat secret in
+    // sessionStorage lets the rejoin-on-connect flow below put us straight
+    // back into the room with zero taps. sessionStorage is tab-scoped and
+    // dies with the tab: no stale rooms tomorrow morning, and two tabs
+    // never fight over the same seat (each gets its own).
+    // ======================================================
+    const SESSION_KEY = 'motocomm.session';
+    function saveSession() {
+        try {
+            if (state.roomCode && state.rejoinToken) {
+                sessionStorage.setItem(SESSION_KEY, JSON.stringify({
+                    code: state.roomCode, token: state.rejoinToken, name: state.myName,
+                }));
+            } else {
+                sessionStorage.removeItem(SESSION_KEY);
+            }
+        } catch { /* private mode: session lives in memory only */ }
+    }
+    function loadSession() {
+        try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)) || null; }
+        catch { return null; }
+    }
+    function clearSession() {
+        try { sessionStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+    }
+    // Mirror the room into the URL as ?room=CODE: a refresh then finds the
+    // room even without a saved session, and the code chip's copy button can
+    // hand out a one-tap join link.
+    function syncRoomUrl(code) {
+        try {
+            const url = new URL(location.href);
+            if (code) url.searchParams.set('room', code);
+            else url.searchParams.delete('room');
+            history.replaceState(null, '', url);
+        } catch { /* very old browser — the code chip still shows the code */ }
+    }
+    // Hydrate a saved session BEFORE the socket's 'connect' can fire (this
+    // script runs to the end first, so the restore always wins the race) —
+    // the existing rejoin flow then silently puts us back in the room.
+    const savedSession = loadSession();
+    if (savedSession && savedSession.code && savedSession.token) {
+        state.roomCode = String(savedSession.code);
+        state.rejoinToken = String(savedSession.token);
+        state.myName = String(savedSession.name || 'Rider');
+    }
 
     const $ = (id) => document.getElementById(id);
     const socket = io();
@@ -344,6 +406,7 @@
     // ---------- Ducking controls (music card) ----------
     function renderDuckUi() {
         $('duckToggle').setAttribute('aria-pressed', String(duck.enabled));
+        $('duckState').textContent = duck.enabled ? 'On' : 'Off';
         $('duckLevelRow').hidden = !duck.enabled;
     }
     $('duckToggle').addEventListener('click', () => {
@@ -417,34 +480,76 @@
     // LOBBY
     // ======================================================
     $('serverUrl').textContent = `https://${location.host}`;
+    if (/^(localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(location.hostname)) {
+        $('loopbackNote').textContent = ` On other phones, replace 127.0.0.1 with this device's WiFi IP.`;
+    }
     const lobbyStatus = $('lobbyStatus');
+    function setLobbyStatus(text, isError) {
+        lobbyStatus.textContent = text || '';
+        lobbyStatus.classList.toggle('status-error', !!isError);
+    }
+    function clearLobbyError() {
+        if (lobbyStatus.classList.contains('status-error')) setLobbyStatus('');
+    }
 
-    $('createRoomBtn').addEventListener('click', () => {
+    $('createForm').addEventListener('submit', (e) => {
+        e.preventDefault();
         state.myName = $('hostName').value;
-        lobbyStatus.textContent = 'Creating room…';
+        $('hostName').removeAttribute('aria-invalid');
+        setLobbyStatus('Creating room…');
         socket.emit('room:create', { name: state.myName }, (res) => {
-            if (!res.ok) { lobbyStatus.textContent = res.reason; return; }
+            if (!res.ok) { setLobbyStatus(res.reason, true); return; }
             enterRoom(res);
-            lobbyStatus.textContent = '';
+            setLobbyStatus('');
         });
     });
 
-    $('joinRoomBtn').addEventListener('click', () => {
-        const code = $('joinCode').value;
+    $('joinForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const joinCode = $('joinCode');
+        const code = joinCode.value.trim();
         state.myName = $('joinName').value;
-        if (!code || code.trim().length < 4) { lobbyStatus.textContent = 'Enter the full 4-character code.'; return; }
-        lobbyStatus.textContent = 'Joining…';
+        if (code.length < 4) {
+            setLobbyStatus('Enter the full 4-character code.', true);
+            joinCode.setAttribute('aria-invalid', 'true');
+            joinCode.focus();
+            return;
+        }
+        joinCode.removeAttribute('aria-invalid');
+        setLobbyStatus('Joining…');
         socket.emit('room:join', { code, name: state.myName }, (res) => {
-            if (!res.ok) { lobbyStatus.textContent = res.reason; return; }
+            if (!res.ok) {
+                setLobbyStatus(res.reason, true);
+                if (/code|locked|ended/i.test(res.reason || '')) joinCode.setAttribute('aria-invalid', 'true');
+                return;
+            }
             enterRoom(res);
-            lobbyStatus.textContent = '';
+            setLobbyStatus('');
         });
     });
 
     // Uppercase + strip odd characters as the user types the code
     $('joinCode').addEventListener('input', (e) => {
         e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        e.target.removeAttribute('aria-invalid');
+        clearLobbyError();
     });
+    $('hostName').addEventListener('input', clearLobbyError);
+    $('joinName').addEventListener('input', clearLobbyError);
+
+    // Shared link (?room=ABCD): pre-fill the code and park the cursor in the
+    // name field. Typing the name stays the one deliberate step, so opening
+    // a link by accident never silently joins a room. Skipped when a saved
+    // session is restoring us into a room already.
+    const linkRoom = (() => {
+        try { return new URLSearchParams(location.search).get('room') || ''; }
+        catch { return ''; }
+    })().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+    if (linkRoom && !state.roomCode) {
+        $('joinCode').value = linkRoom;
+        setLobbyStatus(`Room ${linkRoom} from your link — enter your name and join.`);
+        $('joinName').focus({ preventScroll: true });
+    }
 
     // ======================================================
     // ROOM LIFECYCLE
@@ -458,13 +563,19 @@
         state.isHost = res.hostId === state.myId;
         state.members = new Map(res.members.map((m) => [m.id, { name: m.name, online: !!m.online, isHost: m.isHost }]));
 
+        saveSession();      // survives a refresh; wiped by teardown below
+        syncRoomUrl(res.code);
         $('roomCodeText').textContent = res.code;
         $('lobbyScreen').hidden = true;
         $('roomScreen').hidden = false;
+        $('skipLink').href = '#roomMain';
         document.title = `MotoComm — Room ${res.code}`;
         renderRoom();
         updateVoiceButton();
-        if (!quiet) announce(`Connected to room ${res.code}.`);
+        if (!quiet) {
+            announce(`Connected to room ${res.code}.`);
+            $('roomHeading').focus({ preventScroll: true });
+        }
     }
 
     function teardown(reason) {
@@ -473,6 +584,10 @@
         state.members.clear();
         state.roomCode = null; state.rejoinToken = null; state.hostId = null; state.isHost = false; state.locked = false;
         state.online = false; state.muted = false;
+        // Leaving (or being removed, or the room ending) must not survive a
+        // refresh — only an ACCIDENTAL drop should put us back in a room.
+        clearSession();
+        syncRoomUrl(null);
         // Release the microphone — leaving a room should turn the OS mic
         // indicator off. It is re-acquired on the next GO LIVE.
         if (micSource) {
@@ -485,27 +600,57 @@
         if (micGainNode) micGainNode.gain.value = $('micGain').value;
         $('roomScreen').hidden = true;
         $('lobbyScreen').hidden = false;
+        $('skipLink').href = '#mainView';
+        $('connBanner').hidden = true;
         document.title = 'MotoComm — Offline Rider Intercom';
         $('muteBtn').hidden = true;
         $('muteBtn').setAttribute('aria-pressed', 'false');
         $('muteBtn').innerHTML = '<i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic';
+        resetCopyBtn();
         updateVoiceButton();
-        if (reason) lobbyStatus.textContent = reason;
+        setLobbyStatus(reason || '', !!reason);
     }
 
-    function leaveRoom() {
-        socket.emit('room:leave');
-        teardown('');
-    }
+    $('leaveBtn').addEventListener('click', () => {
+        confirmAction({
+            title: 'Leave the room?',
+            desc: `You'll be disconnected from room <b>${escapeHtml(state.roomCode || '')}</b>. You can rejoin with the code while the room is open.`,
+            okLabel: 'Leave room',
+            onConfirm: () => {
+                socket.emit('room:leave');
+                teardown('');
+                $('lobbyTitle').focus({ preventScroll: true });
+                return null;
+            },
+        });
+    });
 
-    $('leaveBtn').addEventListener('click', leaveRoom);
+    let copyResetTimer = null;
+    function resetCopyBtn() {
+        clearTimeout(copyResetTimer);
+        $('copyIcon').className = 'ph ph-copy';
+        $('copyCodeBtn').classList.remove('is-copied');
+        $('copyCodeBtn').setAttribute('aria-label', 'Copy invite link');
+    }
     $('copyCodeBtn').addEventListener('click', async () => {
+        if (!state.roomCode) return;
+        // Copy the full invite link, not just the code: pasted into any
+        // message, it joins the room in one tap (?room=ABCD pre-fills the
+        // join form). The 4-letter code still rides inside the link and on
+        // the code chip for manual entry.
+        const invite = `${location.origin}/?room=${state.roomCode}`;
         try {
-            await navigator.clipboard.writeText(state.roomCode);
-            announce('Room code copied to clipboard.');
+            await navigator.clipboard.writeText(invite);
+            announce(`Invite link copied (${state.roomCode}) — anyone on the hotspot can open it to join.`);
         } catch {
             announce('Copy failed — code is ' + state.roomCode);
+            return;
         }
+        $('copyIcon').className = 'ph ph-check';
+        $('copyCodeBtn').classList.add('is-copied');
+        $('copyCodeBtn').setAttribute('aria-label', 'Invite link copied');
+        clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(resetCopyBtn, 1800);
     });
 
     // ======================================================
@@ -607,12 +752,17 @@
     // Page Lifecycle: fired when Android Chrome unfreezes the page.
     document.addEventListener('resume', reviveAudio);
 
+    function showConnBanner(text) {
+        $('connBannerText').textContent = text || '';
+        $('connBanner').hidden = !text;
+    }
+
     socket.on('disconnect', () => {
         if (!state.roomCode) return;
         // Keep the mic graph and peer connections alive — on a pure network
         // stall the voice mesh keeps working; the server holds our seat for
         // the grace window either way.
-        roomStatus.textContent = 'Connection lost — reconnecting…';
+        showConnBanner('Connection lost — reconnecting…');
         announce('Connection lost — trying to reconnect.');
     });
 
@@ -620,12 +770,18 @@
         if (!state.roomCode || !state.rejoinToken) return; // first connect / lobby
         socket.emit('room:rejoin', { code: state.roomCode, token: state.rejoinToken, name: state.myName }, (res) => {
             if (!res.ok) { teardown(res.reason || 'Lost the room.'); return; }
-            if (res.resumed) {
-                // Seat was still held: ids refresh, peers and mic graph stay.
+            if (res.resumed && state.peers.size > 0) {
+                // Seat was still held AND this page still owns its peer
+                // connections (screen-off wake): ids refresh, peers and mic
+                // graph stay.
                 enterRoom(res, true);
                 refreshPoliteness(); // my id changed — re-derive every peer's negotiation role
             } else {
-                // Seat expired while we were away: rebuild the voice mesh.
+                // Either the seat expired, or this page was freshly loaded
+                // (refresh restore): no live peer connections exist here, so
+                // the mesh rebuilds from zero. After a refresh we stay on
+                // standby on purpose — browsers want a gesture before mic and
+                // audio, so GO LIVE is the one tap that re-arms voice.
                 for (const id of [...state.peers.keys()]) closePeer(id, false);
                 enterRoom(res, true);
                 if (state.online && micDestNode) {
@@ -635,8 +791,19 @@
                         if (!w.tracksAdded) attachLocalTracks(w, id);
                     }
                     socket.emit('voice:state', { online: true });
+                } else if (res.resumed) {
+                    // Fresh page on a held seat (refresh restore): the
+                    // rebound entry still carries the pre-refresh 'live'
+                    // flag, but this page has no microphone yet. Correct
+                    // presence so other riders don't watch a Live badge that
+                    // broadcasts silence.
+                    socket.emit('voice:state', { online: false });
+                    const me = state.members.get(state.myId);
+                    if (me) me.online = false;
+                    renderRoom();
                 }
             }
+            showConnBanner('');
             reviveAudio();
             updateVoiceButton();
             announce('Connection restored — you are back in the room.');
@@ -696,6 +863,9 @@
             avatar.setAttribute('aria-hidden', 'true');
             avatar.textContent = (m.name || '?').trim().charAt(0).toUpperCase();
 
+            const head = document.createElement('div');
+            head.className = 'rider-head';
+
             const name = document.createElement('span');
             name.className = 'rider-name';
             name.textContent = m.name;
@@ -707,12 +877,16 @@
             badges.appendChild(badge(true, m.online ? 'badge-live' : 'badge-standby',
                 m.online ? 'ph-speaker-high' : null, m.online ? 'Live' : 'Standby'));
 
+            head.appendChild(name);
+            head.appendChild(badges);
             li.appendChild(avatar);
-            li.appendChild(name);
-            li.appendChild(badges);
+            li.appendChild(head);
 
-            if (state.isHost && id !== state.myId) {
+            const canKick = state.isHost && id !== state.myId;
+            if (!canKick) li.classList.add('no-kick');
+            if (canKick) {
                 const kick = document.createElement('button');
+                kick.type = 'button';
                 kick.className = 'kick-btn';
                 kick.setAttribute('aria-label', `Remove ${m.name} from the room`);
                 kick.innerHTML = '<i class="ph ph-x" aria-hidden="true"></i>';
@@ -727,7 +901,7 @@
                         }),
                     });
                 });
-                badges.appendChild(kick);
+                li.appendChild(kick);
             }
 
             // Listener-side music level: dial down THIS rider's music without
@@ -1091,20 +1265,28 @@
 
     function updateVoiceButton() {
         const live = state.online;
-        voiceBtn.setAttribute('aria-pressed', String(live));
-        voiceBtn.style.borderColor = live ? 'var(--danger)' : 'var(--accent)';
-        voiceBtn.style.color = live ? 'var(--danger-text)' : 'var(--accent-text)';
-        $('voiceIcon').className = 'ph ' + (live ? 'ph-speaker-high' : 'ph-microphone');
+        const mutedLive = live && state.muted;
+        voiceBtn.dataset.live = String(live);
+        voiceBtn.dataset.muted = String(mutedLive);
+        $('voiceIcon').className = 'ph ' + (live ? (mutedLive ? 'ph-microphone-slash' : 'ph-speaker-high') : 'ph-microphone');
         $('voiceLabel').textContent = live ? 'GO STANDBY' : 'GO LIVE';
         $('muteBtn').hidden = !live;
-        roomStatus.textContent = live
-            ? (state.muted ? 'Live — microphone muted' : 'Live — everyone in the room can hear you')
-            : 'Standby — go live when ready';
+        roomStatus.classList.remove('status-error', 'status-warn');
+        if (mutedLive) {
+            roomStatus.textContent = 'Live — microphone muted';
+            roomStatus.classList.add('status-warn');
+        } else if (live) {
+            roomStatus.textContent = 'Live — everyone in the room can hear you';
+        } else {
+            roomStatus.textContent = 'Standby — go live when ready';
+        }
         updateMediaSession();
     }
 
     voiceBtn.addEventListener('click', async () => {
+        let micFailed = false;
         if (!state.online) {
+            roomStatus.classList.remove('status-error', 'status-warn');
             try {
                 roomStatus.textContent = 'Activating microphone…';
                 await ensureAudioGraph();
@@ -1123,7 +1305,9 @@
                 renderRoom();
             } catch (err) {
                 console.error(err);
+                micFailed = true;
                 roomStatus.textContent = 'Microphone blocked — allow mic access and try again.';
+                roomStatus.classList.add('status-error');
             }
         } else {
             state.online = false;
@@ -1133,7 +1317,9 @@
             for (const id of [...state.peers.keys()]) closePeer(id, true);
             renderRoom();
         }
-        updateVoiceButton();
+        // Keep the error visible until the rider retries (updateVoiceButton
+        // would otherwise overwrite it with the standby text).
+        if (!micFailed) updateVoiceButton();
     });
 
     function setMuted(muted) {
@@ -1206,17 +1392,36 @@
     // GPS SPEEDOMETER (unchanged behaviour, restyled)
     // ======================================================
     const speedDisplay = $('speedDisplay');
+    const speedStatus = $('speedStatus');
     if ('geolocation' in navigator) {
         navigator.geolocation.watchPosition(
             (position) => {
                 const raw = position.coords.speed;
-                speedDisplay.textContent = raw !== null && raw >= 0 ? Math.round(raw * 3.6) : '0';
+                if (raw !== null && raw >= 0) {
+                    speedDisplay.textContent = Math.round(raw * 3.6);
+                    speedDisplay.classList.remove('is-empty');
+                    speedStatus.hidden = true;
+                } else {
+                    speedDisplay.textContent = '—';
+                    speedDisplay.classList.add('is-empty');
+                    speedStatus.hidden = false;
+                    speedStatus.textContent = 'GPS fixed — no speed reading';
+                }
             },
-            (err) => console.warn('GPS unavailable:', err.message),
+            (err) => {
+                speedDisplay.textContent = '—';
+                speedDisplay.classList.add('is-empty');
+                speedStatus.hidden = false;
+                const msg = 'GPS unavailable — check location permission';
+                if (speedStatus.textContent !== msg) speedStatus.textContent = msg;
+                console.warn('GPS unavailable:', err.message);
+            },
             { enableHighAccuracy: true, maximumAge: 0, timeout: 3000 }
         );
     } else {
         speedDisplay.textContent = '—';
+        speedDisplay.classList.add('is-empty');
+        speedStatus.textContent = 'GPS not supported on this device';
     }
 
     // ======================================================
