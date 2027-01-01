@@ -113,6 +113,11 @@
                             <i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic
                         </button>
                     </div>
+                    <div class="slider-row" id="micRow" hidden>
+                        <label for="micSelect">Microphone</label>
+                        <select id="micSelect" aria-describedby="micHint"></select>
+                        <p id="micHint" class="status-line status-warn" role="status" hidden></p>
+                    </div>
                     <div class="slider-row">
                         <label for="micGain">Microphone level <output id="micGainVal" for="micGain">100%</output></label>
                         <input type="range" id="micGain" min="0" max="2" step="0.1" value="1" aria-label="Microphone level">
@@ -264,11 +269,13 @@
     // never fight over the same seat (each gets its own).
     // ======================================================
     const SESSION_KEY = 'motocomm.session';
+    let resumeLive = false; // was live before this page was reloaded
     function saveSession() {
         try {
             if (state.roomCode && state.rejoinToken) {
                 sessionStorage.setItem(SESSION_KEY, JSON.stringify({
                     code: state.roomCode, token: state.rejoinToken, name: state.myName,
+                    live: state.online || resumeLive, muted: state.muted,
                 }));
             } else {
                 sessionStorage.removeItem(SESSION_KEY);
@@ -301,10 +308,18 @@
         state.roomCode = String(savedSession.code);
         state.rejoinToken = String(savedSession.token);
         state.myName = String(savedSession.name || 'Rider');
+        // Phones may unload a page in the background: come back as we were.
+        resumeLive = !!savedSession.live;
+        state.muted = !!savedSession.muted;
     }
 
     const $ = (id) => document.getElementById(id);
     const socket = io();
+    let appVersion = null;
+    socket.on('app:version', (v) => {
+        if (appVersion && v !== appVersion) location.reload(); // the server was updated while this page stayed open
+        appVersion = v;
+    });
 
     // Escape user-controlled text (rider names) before it goes anywhere near
     // innerHTML — names arrive from other riders' clients and must never be
@@ -341,6 +356,9 @@
                 rampMusicGain(w.musicGain, level);
             }
         }
+        for (const [id, p] of pcmPlayers) {
+            if (p.music && (state.members.get(id) || {}).name === name) rampMusicGain(p.music.gain, level);
+        }
     }
 
     // ======================================================
@@ -350,13 +368,13 @@
     // Speech ramps EVERY music gain (mine + each rider's) down to the
     // ducked level; ~1.5 s of silence ramps it back up. Voice is never
     // touched. iOS Safari cannot analyse REMOTE streams reliably, so on
-    // iOS it falls back to presence mode: duck while any rider is live.
+    // iOS their level comes from the connection's own stats instead.
     // ======================================================
     const DUCK_KEY = 'motocomm.ducking';
     const DUCK_HOLD_MS = 1500;    // keep music low this long after the last speech
     const DUCK_RAMP_S = 0.12;     // gain ramp time constant (click-free)
     const DUCK_POLL_MS = 100;
-    const DUCK_THRESHOLD = 0.015; // RMS that counts as speech (AGC'd mic, DTX'd silence)
+    const DUCK_THRESHOLD = 0.015; // RMS that counts as speech (AGC'd mic)
 
     function loadDuckSettings() {
         try {
@@ -372,9 +390,14 @@
     }
     const duck = loadDuckSettings();
     // iPhones/iPads: Web Audio from remote streams is historically silent, so
-    // analysers would never fire — duck on presence (any live rider) instead.
-    const DUCK_SIDECHAIN = !/iPad|iPhone|iPod/.test(navigator.userAgent)
-        && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    // analysers would never fire on them.
+    const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+    // Riders I can't link up with directly or through the relay: they get my
+    // audio over the page's own connection instead (see FALLBACK VOICE ROUTE).
+    const viaServer = new Set();   // rider ids I send to this way
+    const pcmPlayers = new Map();  // rider id -> { voice, music } I receive this way
 
     const duckCtl = { ducked: false, lastVoiceTs: 0, micAnalyser: null, buf: null };
 
@@ -390,10 +413,11 @@
         gainNode.gain.setTargetAtTime(base * duckFactor(), t, DUCK_RAMP_S);
     }
     function applyDuckToGains() {
-        rampMusicGain(musicGainNode, parseFloat($('musicVolume').value));
+        rampMusicGain(myMusicGainNode, 1);
         for (const [id, w] of state.peers) {
             if (w.musicGain) rampMusicGain(w.musicGain, peerMusicLevel((state.members.get(id) || {}).name));
         }
+        for (const [id, p] of pcmPlayers) if (p.music) rampMusicGain(p.music.gain, peerMusicLevel((state.members.get(id) || {}).name));
     }
     function analyserRms(analyser) {
         if (!analyser) return 0;
@@ -411,20 +435,17 @@
         for (let i = 0; i < duckCtl.buf.length; i++) sum += duckCtl.buf[i] * duckCtl.buf[i];
         return Math.sqrt(sum / duckCtl.buf.length);
     }
+    function voiceLevel(w) {
+        const track = w.audioEl && w.audioEl.srcObject && w.audioEl.srcObject.getAudioTracks()[0];
+        const receiver = track && w.pc.getReceivers().find((r) => r.track === track);
+        const source = receiver && receiver.getSynchronizationSources()[0];
+        return (source && source.audioLevel) || 0;
+    }
     function pollDucking() {
         if (!duck.enabled || !audioCtx) return;
-        let speaking = false;
-        if (DUCK_SIDECHAIN) {
-            if (analyserRms(duckCtl.micAnalyser) > DUCK_THRESHOLD) speaking = true;
-            if (!speaking) {
-                for (const w of state.peers.values()) {
-                    if (w.voiceAnalyser && analyserRms(w.voiceAnalyser) > DUCK_THRESHOLD) { speaking = true; break; }
-                }
-            }
-        } else {
-            // presence mode: any live rider (me included) means a conversation
-            for (const m of state.members.values()) if (m.online) { speaking = true; break; }
-        }
+        const speaking = analyserRms(duckCtl.micAnalyser) > DUCK_THRESHOLD
+            || [...state.peers.values()].some((w) => (w.voiceAnalyser ? analyserRms(w.voiceAnalyser) : voiceLevel(w)) > DUCK_THRESHOLD)
+            || [...pcmPlayers.values()].some((p) => p.voice && analyserRms(p.voice.analyser) > DUCK_THRESHOLD);
         if (speaking) duckCtl.lastVoiceTs = performance.now();
         const shouldDuck = performance.now() - duckCtl.lastVoiceTs < DUCK_HOLD_MS;
         if (shouldDuck !== duckCtl.ducked) {
@@ -709,6 +730,8 @@
     function teardown(reason) {
         for (const id of [...state.peers.keys()]) closePeer(id, false);
         state.peers.clear();
+        for (const id of [...pcmPlayers.keys()]) closePcmPlayer(id);
+        viaServer.clear();
         state.members.clear();
         state.roomCode = null; state.rejoinToken = null; state.hostId = null; state.isHost = false; state.locked = false;
         state.online = false; state.muted = false;
@@ -719,11 +742,7 @@
         syncRoomUrl(null);
         // Release the microphone — leaving a room should turn the OS mic
         // indicator off. It is re-acquired on the next GO LIVE.
-        if (micSource) {
-            try { micSource.mediaStream.getTracks().forEach((t) => t.stop()); } catch { /* already stopped */ }
-            try { micSource.disconnect(); } catch { /* already gone */ }
-            micSource = null;
-        }
+        closeMic();
         // Sync the mute state into the graph: a rider who leaves while muted
         // must not come back live with a silenced mic but an "unmuted" UI.
         if (micGainNode) micGainNode.gain.value = $('micGain').value;
@@ -795,6 +814,8 @@
         const m = state.members.get(id);
         state.members.delete(id);
         closePeer(id, true);
+        closePcmPlayer(id);
+        viaServer.delete(id);
         renderRoom();
         if (m) announce(`${m.name} left the room.`);
     });
@@ -818,6 +839,8 @@
             const up = w.pc.connectionState === 'connected' && w.pc.signalingState === 'stable';
             if (!up || !state.members.has(id)) closePeer(id, false);
         }
+        for (const id of viaServer) if (!state.members.has(id)) viaServer.delete(id);
+        for (const id of [...pcmPlayers.keys()]) if (!state.members.has(id)) closePcmPlayer(id);
         for (const id of state.members.keys()) {
             if (id === state.myId || state.peers.has(id)) continue;
             // On a held seat the other rider may still keep a dead connection to
@@ -840,6 +863,9 @@
         if (w) {
             state.peers.delete(oldId);
             state.peers.set(id, w);
+            w.id = id;
+            if (viaServer.delete(oldId)) viaServer.add(id);
+            closePcmPlayer(oldId);
             if (w.audioEl) w.audioEl.dataset.peer = id;
             w.polite = state.myId > id; // ids changed — re-derive the negotiation role
         }
@@ -883,17 +909,86 @@
     // revived the same way.
     // ======================================================
     function reviveAudio() {
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); // iOS also says 'interrupted'
+        checkMic();
         for (const w of state.peers.values()) {
             if (w.audioEl && w.audioEl.paused) w.audioEl.play().catch(() => {});
         }
+        syncKeepAlive();
     }
 
+    // Phones stop pages in the background unless they play audio, and only a
+    // real <audio> element of 5 s or more counts as media: Web Audio (the
+    // fallback voice route) and a quiet standby don't. So while in a room, loop
+    // a 20 Hz hum that no phone or earphone makes audible. Not pure silence,
+    // because Chrome treats a silent tab as not playing.
+    const keepAlive = new Audio();
+    keepAlive.loop = true;
+    function humUrl() {
+        const rate = 8000, n = rate * 10;
+        const v = new DataView(new ArrayBuffer(44 + n * 2));
+        [0x52494646, 0, 0x57415645, 0x666d7420].forEach((x, i) => v.setUint32(i * 4, x)); // RIFF, WAVE, fmt
+        v.setUint32(4, 36 + n * 2, true); v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true); v.setUint16(22, 1, true); // PCM, mono
+        v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+        v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+        v.setUint32(36, 0x64617461); v.setUint32(40, n * 2, true); // data
+        for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, 60 * Math.sin(2 * Math.PI * 20 * i / rate), true);
+        return URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
+    }
+    let screenLock = null, lockPending = false;
+    function syncKeepAlive() {
+        if (!state.roomCode) {
+            keepAlive.pause();
+            if (screenLock) screenLock.release().catch(() => {});
+            screenLock = null;
+            return;
+        }
+        if (!keepAlive.src) keepAlive.src = humUrl();
+        if (keepAlive.paused) keepAlive.play().catch(() => {}); // blocked before the first tap: reviveAudio retries
+        // iPhones may cut the mic once locked, so at least don't let them lock by themselves.
+        if (IS_IOS && navigator.wakeLock && document.visibilityState === 'visible' && !lockPending && (!screenLock || screenLock.released)) {
+            lockPending = true;
+            navigator.wakeLock.request('screen').then((l) => {
+                if (state.roomCode) screenLock = l; else l.release();
+            }).catch(() => {}).finally(() => { lockPending = false; });
+        }
+    }
+
+    let hiddenAt = 0, frozen = false;
+    document.addEventListener('freeze', () => { frozen = true; });
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible') return;
+        if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); frozen = false; return; }
+        if (state.roomCode && hiddenAt) {
+            socket.emit('voice:log', `back after ${Math.round((Date.now() - hiddenAt) / 1000)} s in the background: page ${frozen ? 'was FROZEN' : 'kept running'}, keep-alive ${keepAlive.paused ? 'STOPPED' : 'playing'}, audio ${audioCtx ? audioCtx.state : 'off'}, mic ${!state.online ? 'off' : (micTrack() || {}).readyState !== 'live' ? 'ENDED' : micTrack().muted ? 'CUT by the phone' : 'live'}`);
+        }
         reviveAudio();
-        if (socket.disconnected) socket.connect(); // reconnect now, not on the next backoff tick
+        checkLink();
     });
+    window.addEventListener('online', checkLink);
+    setInterval(checkLink, 10000);
+
+    // A phone that paused the page or changed network can leave a dead
+    // connection that still looks open for over a minute. Ask, and reconnect
+    // at once if no answer comes.
+    let linkCheck = false, lastHeard = 0;
+    socket.onAny(() => { lastHeard = Date.now(); });
+    function checkLink() {
+        if (socket.disconnected) { socket.connect(); return; } // now, not on the next backoff tick
+        if (linkCheck || !state.roomCode) return;
+        linkCheck = true;
+        const asked = Date.now();
+        socket.timeout(4000).emit('link:check', (err) => {
+            linkCheck = false;
+            if (!err || socket.disconnected || lastHeard > asked) return; // slow is not dead
+            // The browser may reuse a dead connection for the first request; a WebSocket is always new.
+            if (socket.io.engine.transport.name === 'websocket') {
+                Object.assign(socket.io.opts, { transports: ['websocket', 'polling'], tryAllTransports: true });
+            }
+            socket.disconnect().connect();
+            socket.emit('voice:log', 'connection was dead, reconnected');
+        });
+    }
     // Page Lifecycle: fired when Android Chrome unfreezes the page.
     document.addEventListener('resume', reviveAudio);
 
@@ -911,6 +1006,16 @@
         announce('Connection lost — trying to reconnect.');
     });
 
+    // A reloaded page may only use audio after a tap; any tap then finishes this.
+    function goLiveAgain() {
+        voiceBtn.click();
+        setTimeout(() => {
+            if (state.online || !audioCtx || audioCtx.state === 'running') return;
+            roomStatus.textContent = 'Tap the screen to go live again';
+            roomStatus.classList.add('status-warn');
+        }, 500);
+    }
+
     socket.on('connect', () => {
         if (!state.roomCode || !state.rejoinToken) return; // first connect / lobby
         socket.emit('room:rejoin', { code: state.roomCode, token: state.rejoinToken, name: state.myName }, (res) => {
@@ -924,6 +1029,7 @@
             showConnBanner('');
             reviveAudio();
             updateVoiceButton();
+            if (resumeLive) { resumeLive = false; setMuted(state.muted); if (!state.online) goLiveAgain(); }
             announce('Connection restored — you are back in the room.');
         });
     });
@@ -962,6 +1068,7 @@
             ? active.id : null;
 
         renderInvite();
+        renderVoiceStatus();
 
         $('lockBadge').hidden = !state.locked;
         $('hostControls').hidden = !state.isHost;
@@ -1107,7 +1214,7 @@
     // Receive side: each peer's music is mixed through a per-peer gain
     // node driven by the slider next to their name in the Riders card.
     // ======================================================
-    let audioCtx, micGainNode, musicGainNode, micDestNode, musicDestNode, micSource;
+    let audioCtx, micGainNode, musicGainNode, myMusicGainNode, micDestNode, musicDestNode, micSource;
 
     function ensureAudioContext() {
         if (!audioCtx) {
@@ -1117,7 +1224,7 @@
             // our receiver while the UI still shows "Live — unmuted", so
             // auto-resume whenever the browser lets us.
             audioCtx.onstatechange = () => {
-                if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+                if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
             };
         }
         return audioCtx;
@@ -1125,7 +1232,7 @@
 
     async function ensureAudioGraph() {
         const ctx = ensureAudioContext();
-        if (ctx.state === 'suspended') await ctx.resume();
+        if (ctx.state !== 'running') await ctx.resume();
         if (!micDestNode) {
             micDestNode = ctx.createMediaStreamDestination();
             musicDestNode = ctx.createMediaStreamDestination();
@@ -1135,32 +1242,227 @@
             micGainNode.connect(micDestNode);
 
             musicGainNode = ctx.createGain();
-            musicGainNode.gain.value = $('musicVolume').value * duckFactor();
+            musicGainNode.gain.value = $('musicVolume').value;
             const musicSourceNode = ctx.createMediaElementSource($('localAudioPlayer'));
             musicSourceNode.connect(musicGainNode);
             musicGainNode.connect(musicDestNode);   // to the room, as its own track
-            musicGainNode.connect(ctx.destination); // to my own headphones
+            // Only my own copy ducks here: the others duck theirs, and doing both made it nearly silent.
+            myMusicGainNode = ctx.createGain();
+            myMusicGainNode.gain.value = duckFactor();
+            musicGainNode.connect(myMusicGainNode);
+            myMusicGainNode.connect(ctx.destination); // to my own headphones
 
             // Ducking tap: POST-gain, so a muted mic reads silence and can
             // never duck the music while you're not talking to the room.
-            if (DUCK_SIDECHAIN && !duckCtl.micAnalyser) {
+            if (!duckCtl.micAnalyser) {
                 duckCtl.micAnalyser = ctx.createAnalyser();
                 duckCtl.micAnalyser.fftSize = 512;
                 micGainNode.connect(duckCtl.micAnalyser);
             }
         }
         if (!micSource) {
-            const localStream = await navigator.mediaDevices.getUserMedia({
-                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            });
-            micSource = ctx.createMediaStreamSource(localStream);
-            micSource.connect(micGainNode);
+            await openMic();
+        }
+        startPcmSender();
+    }
+
+    // ======================================================
+    // MICROPHONE CHOICE
+    // Browsers don't reliably switch to a Bluetooth headset, and the mic can
+    // simply end when one connects or runs out of battery. So: prefer the
+    // headset, let the rider choose, and reopen the mic when devices change.
+    // ======================================================
+    const MIC_KEY = 'motocomm.mic'; // label of the rider's own choice; ids change between visits
+    const mic = { opening: null, broken: null, timer: null };
+    let micChoice = '';
+    try { micChoice = localStorage.getItem(MIC_KEY) || ''; } catch { /* private mode: session-only */ }
+
+    function isHeadset(label) {
+        // iPhones list headsets by their own name, next to "iPhone Microphone".
+        if (IS_IOS) return !!label && !/iphone|ipad/i.test(label);
+        return /bluetooth|airpods|buds|hands-?free/i.test(label);
+    }
+
+    async function listMics() {
+        const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label);
+        if (!mics.some((d) => d.deviceId === mic.broken)) mic.broken = null; // unplugged: give it a new chance later
+        const usable = mics.filter((d) => d.deviceId !== mic.broken);
+        const want = usable.find((d) => d.label === micChoice) || (!micChoice && usable.find((d) => isHeadset(d.label)));
+        return { mics, want };
+    }
+
+    function micTrack() { return micSource ? micSource.mediaStream.getAudioTracks()[0] : null; }
+
+    function closeMic() {
+        clearTimeout(mic.timer);
+        if (!micSource) return;
+        micSource.mediaStream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+        micSource.disconnect();
+        micSource = null;
+    }
+
+    function openMic() {
+        mic.opening ||= openMicNow().finally(() => { mic.opening = null; });
+        return mic.opening;
+    }
+
+    async function openMicNow() {
+        const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        const ask = (extra) => navigator.mediaDevices.getUserMedia({ audio: { ...audio, ...extra } });
+        closeMic();
+        let stream = await ask(); // device names are hidden until the first permission
+        const { mics, want } = await listMics();
+        if (want && want.deviceId !== stream.getAudioTracks()[0].getSettings().deviceId) {
+            stream.getTracks().forEach((t) => t.stop());
+            try {
+                stream = await ask({ deviceId: { exact: want.deviceId } });
+            } catch (err) {
+                mic.broken = want.deviceId;
+                socket.emit('voice:log', `mic "${want.label}" failed: ${err.message}`);
+                stream = await ask();
+            }
+        }
+        if (!state.roomCode) { stream.getTracks().forEach((t) => t.stop()); return; } // left meanwhile
+        const track = stream.getAudioTracks()[0];
+        track.onended = () => checkMic();
+        micSource = audioCtx.createMediaStreamSource(stream);
+        micSource.connect(micGainNode);
+        if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); // a headset switch can pause it
+        renderMics(mics, track);
+        // A headset that is connected but has no working mic delivers pure silence.
+        mic.timer = setTimeout(() => {
+            if (!state.online || state.muted || !+$('micGain').value) return;
+            const silent = analyserRms(duckCtl.micAnalyser) === 0;
+            socket.emit('voice:log', `mic "${track.label}", ${silent ? 'SILENT' : 'ok'}, ${audioCtx.sampleRate} Hz, can use: ${mics.map((d) => d.label).join(' / ')}`);
+            if (silent) showMicHint('No sound from this microphone. Try another one.');
+        }, 4000);
+    }
+
+    // Reopen the mic if it ended, or if a better one appeared.
+    async function checkMic() {
+        if (!state.online || !micSource || mic.opening) return;
+        try {
+            const { mics, want } = await listMics();
+            const track = micTrack();
+            if (!track || mic.opening) return;
+            const current = track.getSettings().deviceId;
+            const gone = track.readyState === 'ended';
+            if (gone || (want && want.deviceId !== current)) await openMic();
+            else renderMics(mics, track);
+        } catch (err) {
+            showMicHint('Microphone lost. Tap GO STANDBY, then GO LIVE.');
+            socket.emit('voice:log', `mic lost: ${err.message}`);
+        }
+    }
+    let micCheckTimer = null;
+    if (navigator.mediaDevices) {
+        navigator.mediaDevices.addEventListener('devicechange', () => {
+            clearTimeout(micCheckTimer);
+            micCheckTimer = setTimeout(checkMic, 800); // a headset appears in several steps
+        });
+    }
+
+    function showMicHint(text) {
+        $('micHint').textContent = text;
+        $('micHint').hidden = !text;
+    }
+
+    function renderMics(mics, track) {
+        showMicHint('');
+        $('micRow').hidden = false;
+        $('micSelect').replaceChildren(
+            new Option(`Automatic (${track.label || 'phone'})`, ''),
+            ...mics.map((d) => new Option(d.label, d.label)),
+        );
+        $('micSelect').value = mics.some((d) => d.label === micChoice) ? micChoice : '';
+    }
+
+    $('micSelect').addEventListener('change', async (e) => {
+        micChoice = e.target.value;
+        try { localStorage.setItem(MIC_KEY, micChoice); } catch { /* private mode: session-only */ }
+        mic.broken = null;
+        if (!micSource) return; // used on the next GO LIVE
+        try { await openMic(); } catch (err) { showMicHint(`Could not open that microphone: ${err.message}`); }
+    });
+
+    // ======================================================
+    // FALLBACK VOICE ROUTE
+    // Some phone pairs never get a WebRTC link, not even through the relay
+    // (seen: Android as the hotspot + iPhone). Their audio travels over the
+    // socket that already loads the room: plain PCM, which a hotspot carries
+    // easily. Needs a little more battery and has a little more delay.
+    // ======================================================
+    let pcmReady = null;    // the worklet module, loaded once
+    let pcmSender = null;
+    function loadPcm() {
+        pcmReady ||= ensureAudioContext().audioWorklet.addModule('/js/pcm-worklet.js');
+        return pcmReady;
+    }
+
+    async function startPcmSender() {
+        if (pcmSender) return;
+        try {
+            await loadPcm();
+            if (pcmSender) return;
+            pcmSender = new AudioWorkletNode(audioCtx, 'pcm-sender', { numberOfInputs: 2, numberOfOutputs: 1 });
+            micGainNode.connect(pcmSender, 0, 0);
+            musicGainNode.connect(pcmSender, 0, 1);
+            pcmSender.connect(audioCtx.destination); // silent, but keeps the node running
+            pcmSender.port.onmessage = ({ data }) => {
+                if (!state.online || !viaServer.size || !socket.connected) return;
+                // Too slow: skip audio rather than lag, and music long before voice.
+                if (socket.io.engine.writeBuffer.length > (data.kind === 'music' ? 12 : 50)) return;
+                socket.emit('voice:pcm', { to: [...viaServer], ...data });
+            };
+        } catch (err) {
+            pcmReady = null; // try again on the next GO LIVE
+            socket.emit('voice:log', `fallback voice unavailable: ${err.message}`);
         }
     }
 
+    // Choppy sound shows in the server's log too.
+    const stalls = { voice: 0, music: 0 };
+    setInterval(() => {
+        if (!stalls.voice && !stalls.music) return;
+        socket.emit('voice:log', `heard ${stalls.voice} voice and ${stalls.music} music breaks in 30 s (${socket.connected ? socket.io.engine.transport.name : 'offline'})`);
+        stalls.voice = stalls.music = 0;
+    }, 30000);
+
+    function pcmPlayer(id, kind) {
+        if (!pcmPlayers.has(id)) pcmPlayers.set(id, {});
+        const players = pcmPlayers.get(id);
+        if (!players[kind]) {
+            const node = new AudioWorkletNode(audioCtx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: kind === 'voice' ? { limit: 0.5, buffer: 0.12, most: 0.6 } : { limit: 1, buffer: 0.4, most: 1.2 } });
+            const gain = audioCtx.createGain();
+            if (kind === 'music') gain.gain.value = peerMusicLevel((state.members.get(id) || {}).name) * duckFactor();
+            const analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 512;
+            node.connect(gain);
+            gain.connect(audioCtx.destination);
+            node.connect(analyser);
+            node.port.onmessage = () => { stalls[kind]++; };
+            players[kind] = { node, gain, analyser };
+        }
+        return players[kind];
+    }
+
+    function closePcmPlayer(id) {
+        for (const p of Object.values(pcmPlayers.get(id) || {})) {
+            p.node.port.postMessage(null);
+            p.gain.disconnect();
+        }
+        pcmPlayers.delete(id);
+    }
+
+    socket.on('voice:pcm', async ({ from, kind, rate, end, data }) => {
+        try { await loadPcm(); } catch { pcmReady = null; return; }
+        if (!state.members.has(from)) return;
+        pcmPlayer(from, kind).node.port.postMessage({ rate, end, data });
+    });
+
     // ---------- Opus SDP tuning ----------
-    // Broadcast music deserves stereo + bitrate headroom; intercom voice gets
-    // DTX so the hotspot carries silence for free. Sections are matched by
+    // Broadcast music deserves stereo + bitrate headroom; intercom voice
+    // gets error correction, and no DTX: it clips quiet word endings. Sections are matched by
     // msid stream id (not m-line order) so tuning survives track reordering.
     function tuneOpusSdp(sdp) {
         if (!sdp || !micDestNode || !musicDestNode) return sdp;
@@ -1187,7 +1489,7 @@
 
             const params = profile === 'music'
                 ? 'stereo=1;maxaveragebitrate=128000'
-                : 'maxaveragebitrate=32000;usedtx=1';
+                : 'maxaveragebitrate=48000;useinbandfec=1';
 
             const idx = lines.findIndex((l) => l.startsWith('a=fmtp:' + pt + ' '));
             if (idx === -1) {
@@ -1195,7 +1497,7 @@
             } else {
                 const kept = lines[idx].slice(('a=fmtp:' + pt + ' ').length)
                     .split(';').map((s) => s.trim()).filter(Boolean)
-                    .filter((kv) => !/^(stereo|maxaveragebitrate|usedtx|cbr)=/.test(kv));
+                    .filter((kv) => !/^(stereo|maxaveragebitrate|usedtx|useinbandfec|cbr)=/.test(kv));
                 lines[idx] = 'a=fmtp:' + pt + ' ' + kept.concat(params).join(';');
             }
             blocks[b] = lines.join('\r\n');
@@ -1237,7 +1539,7 @@
             }
             // Ducking tap on their voice (analysis only — the <audio> element
             // stays the playback path). Re-tapped if the stream is rebuilt.
-            if (DUCK_SIDECHAIN) {
+            if (!IS_IOS) {
                 const ctx = ensureAudioContext();
                 if (!w.voiceAnalyser) {
                     w.voiceAnalyser = ctx.createAnalyser();
@@ -1264,10 +1566,14 @@
     // VOICE MESH — perfect negotiation per peer pair
     // (polite = the peer with the larger socket id; resolves glare deterministically)
     // ======================================================
+    let iceServers = []; // the server's voice relay; arrives before any room reply
+    socket.on('voice:ice-servers', (list) => { iceServers = list; });
+
     function getPeer(peerId) {
         if (state.peers.has(peerId)) return state.peers.get(peerId);
-        const pc = new RTCPeerConnection({ iceServers: [] });
+        const pc = new RTCPeerConnection({ iceServers });
         const w = {
+            id: peerId, // changes when that rider reconnects
             pc, polite: state.myId > peerId, makingOffer: false, ignoreOffer: false,
             pending: [], audioEl: null, tracksAdded: false,
             streamIds: null,     // {voice, music} stream ids from the sender's meta signal
@@ -1279,28 +1585,37 @@
         };
 
         pc.onicecandidate = (e) => {
-            if (e.candidate) sendSignal(peerId, 'candidate', e.candidate.toJSON());
+            if (!e.candidate) return;
+            sendSignal(w.id, 'candidate', e.candidate.toJSON());
         };
         pc.onnegotiationneeded = async () => {
             try {
                 w.makingOffer = true;
-                const offer = await pc.createOffer();
-                offer.sdp = tuneOpusSdp(offer.sdp);
-                await pc.setLocalDescription(offer);
-                sendSignal(peerId, 'description', pc.localDescription.toJSON());
+                // No argument: the browser picks offer or answer itself, so two
+                // riders calling at the same instant can't cross their answers.
+                await pc.setLocalDescription();
+                if (state.peers.get(w.id) !== w) return; // replaced meanwhile
+                sendDescription(w.id, pc);
             } catch (err) {
-                console.warn('negotiation failed', err);
+                logVoice(w.id, `setup failed: ${err.message}`);
             } finally {
                 w.makingOffer = false;
             }
         };
         pc.ontrack = (e) => {
+            // A little more buffer rides out Wi-Fi hiccups (where the browser supports it).
+            if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 120;
             const stream = e.streams[0];
             const kind = classifyRemoteStream(w, stream);
             if (!kind) { w.unclassified.push(stream); return; }
-            attachRemoteStream(w, peerId, kind, stream);
+            attachRemoteStream(w, w.id, kind, stream);
         };
         pc.onconnectionstatechange = () => {
+            renderVoiceStatus();
+            if (pc.connectionState === 'connected') viaServer.delete(w.id);
+            // The link dropped: bridge the gap until it is back instead of going silent.
+            if (pc.connectionState === 'disconnected') viaServer.add(w.id);
+            if (!viaServer.has(w.id) || pc.connectionState === 'disconnected') logVoice(w.id, pc.connectionState); // retries behind the fallback stay quiet
             if (pc.connectionState === 'connected' && w.unclassified.length) {
                 // The meta signal is normally here by now; if it never arrived,
                 // fall back to add order (mic first, music second).
@@ -1309,15 +1624,25 @@
                 }
                 for (const stream of w.unclassified.splice(0)) {
                     const kind = classifyRemoteStream(w, stream);
-                    if (kind) attachRemoteStream(w, peerId, kind, stream);
+                    if (kind) attachRemoteStream(w, w.id, kind, stream);
                 }
             }
             if (pc.connectionState === 'failed') {
-                closePeer(peerId, false);
-                const w2 = getPeer(peerId);
-                if (state.online && micDestNode) attachLocalTracks(w2, peerId); // re-attach our audio on the fresh connection
+                closePeer(w.id, false);
+                const w2 = getPeer(w.id);
+                if (state.online && micDestNode) attachLocalTracks(w2, w.id); // re-attach our audio on the fresh connection
             }
         };
+
+        // No link after a few seconds: send my audio over the page's connection.
+        // The link keeps retrying and takes over again if it ever comes up.
+        setTimeout(() => {
+            if (state.peers.get(w.id) !== w || pc.connectionState === 'connected' || viaServer.has(w.id)) return;
+            logRoutes(w.id, pc);
+            viaServer.add(w.id);
+            logVoice(w.id, 'no link, sending voice through the server');
+            renderVoiceStatus();
+        }, 3000);
 
         state.peers.set(peerId, w);
         return w;
@@ -1325,6 +1650,38 @@
 
     function sendSignal(to, kind, payload) {
         socket.emit('voice:signal', { to, kind, payload });
+    }
+
+    // Chrome rejects edits to the description we apply locally, so only the copy
+    // for the other rider is tuned (their encoder is what reads these settings).
+    function sendDescription(to, pc) {
+        const { type, sdp } = pc.localDescription;
+        sendSignal(to, 'description', { type, sdp: tuneOpusSdp(sdp) });
+    }
+
+    // Phones have no visible console, so voice problems show in the server's log.
+    function logVoice(peerId, text) {
+        const other = (state.members.get(peerId) || {}).name || peerId;
+        console.info('voice', other, text);
+        socket.emit('voice:log', `-> ${other}: ${text}`);
+    }
+
+    // Why is there no link? One line per kind of route: packets sent and answered.
+    async function logRoutes(peerId, pc) {
+        const stats = await pc.getStats().catch(() => new Map());
+        const routes = {};
+        const found = { 'local-candidate': 0, 'remote-candidate': 0 };
+        stats.forEach((s) => {
+            if (s.type in found) found[s.type]++;
+            if (s.type !== 'candidate-pair') return;
+            const kind = (id) => (stats.get(id) || {}).candidateType || '?';
+            const r = routes[`${kind(s.localCandidateId)}>${kind(s.remoteCandidateId)}`] ||= { pairs: 0, sent: 0, answered: 0, asked: 0 };
+            r.pairs++; r.sent += s.requestsSent || 0; r.answered += s.responsesReceived || 0; r.asked += s.requestsReceived || 0;
+        });
+        for (const [name, r] of Object.entries(routes)) {
+            logVoice(peerId, `${name}: ${r.pairs} pairs, sent ${r.sent}, answered ${r.answered}, got asked ${r.asked}`);
+        }
+        logVoice(peerId, `routes found: mine ${found['local-candidate']}, theirs ${found['remote-candidate']}`);
     }
 
     function closePeer(peerId, emitBye) {
@@ -1349,26 +1706,31 @@
                 if (state.online && micDestNode && state.members.has(from)) attachLocalTracks(getPeer(from), from);
                 return;
             }
-            const w = getPeer(from);
+            let w = getPeer(from);
             if (kind === 'description') {
                 const offerCollision = payload.type === 'offer' && (w.makingOffer || w.pc.signalingState !== 'stable');
                 w.ignoreOffer = !w.polite && offerCollision;
                 if (w.ignoreOffer) return;
-                if (offerCollision) await w.pc.setLocalDescription({ type: 'rollback' });
-                await w.pc.setRemoteDescription(payload);
+                // We called each other at once and I yield. Chrome can leave a brand-new
+                // connection dead after a rollback, so answer on a fresh one instead.
+                if (offerCollision && w.pc.connectionState === 'new') {
+                    const { streamIds } = w;
+                    closePeer(from, false);
+                    w = getPeer(from);
+                    w.streamIds = streamIds;
+                }
+                await w.pc.setRemoteDescription(payload); // rolls back my own offer if they collided
                 for (const c of w.pending.splice(0)) await w.pc.addIceCandidate(c).catch(() => {});
                 if (payload.type === 'offer') {
                     // Standby riders answer too (recvonly) so offers never dangle;
                     // live riders attach their mic/music before answering.
                     if (state.online && !w.tracksAdded && micDestNode) attachLocalTracks(w, from);
-                    const answer = await w.pc.createAnswer();
-                    answer.sdp = tuneOpusSdp(answer.sdp);
-                    await w.pc.setLocalDescription(answer);
-                    sendSignal(from, 'description', w.pc.localDescription.toJSON());
+                    await w.pc.setLocalDescription();
+                    sendDescription(from, w.pc);
                 }
             } else if (kind === 'candidate') {
                 if (!w.pc.remoteDescription) { w.pending.push(payload); return; }
-                await w.pc.addIceCandidate(payload).catch(() => {});
+                if (!w.ignoreOffer) await w.pc.addIceCandidate(payload);
             } else if (kind === 'meta') {
                 // Sender labels its two streams so music can be mixed
                 // independently of voice on this listener's side.
@@ -1379,7 +1741,7 @@
                 }
             }
         } catch (err) {
-            console.warn('voice:signal error', kind, err);
+            logVoice(from, `${kind} failed: ${err.message}`);
         }
     });
 
@@ -1402,11 +1764,23 @@
             roomStatus.textContent = 'Live — microphone muted';
             roomStatus.classList.add('status-warn');
         } else if (live) {
-            roomStatus.textContent = 'Live — everyone in the room can hear you';
+            renderVoiceStatus();
         } else {
             roomStatus.textContent = 'Standby — go live when ready';
         }
         updateMediaSession();
+        saveSession();
+    }
+
+    // Only claim riders can hear me once their audio link is really up.
+    function renderVoiceStatus() {
+        if (!state.online || state.muted) return;
+        const others = [...state.members].filter(([id]) => id !== state.myId);
+        const waiting = others.filter(([id]) => !viaServer.has(id) && (state.peers.get(id) || { pc: {} }).pc.connectionState !== 'connected');
+        roomStatus.classList.toggle('status-warn', waiting.length > 0);
+        roomStatus.textContent = !others.length ? 'Live — waiting for other riders'
+            : waiting.length ? `Live — connecting voice to ${waiting.map(([, m]) => m.name).join(', ')}…`
+            : `Live — everyone in the room can hear you${viaServer.size ? ' (through the host phone)' : ''}`;
     }
 
     voiceBtn.addEventListener('click', async () => {
@@ -1425,12 +1799,14 @@
                     const w = getPeer(id);
                     if (!w.tracksAdded) attachLocalTracks(w, id);
                 }
+                socket.emit('voice:log', `live, ${navigator.userAgent}`);
                 socket.emit('voice:state', { online: true });
                 const me = state.members.get(state.myId);
                 if (me) me.online = true;
                 renderRoom();
             } catch (err) {
                 console.error(err);
+                socket.emit('voice:log', `mic failed: ${err.name} ${err.message}`);
                 micFailed = true;
                 roomStatus.textContent = 'Microphone blocked — allow mic access and try again.';
                 roomStatus.classList.add('status-error');
@@ -1469,6 +1845,7 @@
     // without unlocking the phone (glove-friendly).
     // ======================================================
     function updateMediaSession() {
+        syncKeepAlive();
         if (!('mediaSession' in navigator)) return;
         try {
             // Local music counts as ongoing media too: a standby rider with
@@ -1476,13 +1853,13 @@
             // screen off, or Android may freeze the tab and stop the music.
             const player = $('localAudioPlayer');
             const musicPlaying = !!(player && player.src && !player.paused);
-            if ((state.online && state.roomCode) || musicPlaying) {
-                const title = state.online && state.roomCode
+            if (state.roomCode || musicPlaying) {
+                const title = state.roomCode
                     ? `MotoComm — Room ${state.roomCode}`
                     : ($('trackNameDisplay').textContent || 'MotoComm — Music');
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title,
-                    artist: state.online ? (state.muted ? 'Microphone muted' : 'Live intercom') : 'Local music',
+                    artist: state.online ? (state.muted ? 'Microphone muted' : 'Live intercom') : state.roomCode ? 'Standby, listening' : 'Local music',
                     album: `${state.members.size} rider${state.members.size === 1 ? '' : 's'} connected`,
                 });
                 navigator.mediaSession.playbackState = 'playing';
@@ -1494,6 +1871,12 @@
     if ('mediaSession' in navigator) {
         try { navigator.mediaSession.setActionHandler('mute', () => setMuted(true)); } catch { /* unsupported action */ }
         try { navigator.mediaSession.setActionHandler('unmute', () => setMuted(false)); } catch { /* unsupported action */ }
+        // The notification's or earphones' pause button would otherwise stop every voice too.
+        navigator.mediaSession.setActionHandler('pause', () => $('localAudioPlayer').pause());
+        navigator.mediaSession.setActionHandler('play', () => {
+            reviveAudio();
+            if ($('localAudioPlayer').src) $('localAudioPlayer').play().catch(() => {});
+        });
     }
 
     // Sliders stay in sync with mute state
@@ -1502,7 +1885,7 @@
         $('micGainVal').textContent = Math.round(e.target.value * 100) + '%';
     });
     $('musicVolume').addEventListener('input', (e) => {
-        if (musicGainNode) rampMusicGain(musicGainNode, parseFloat(e.target.value));
+        if (musicGainNode) musicGainNode.gain.setTargetAtTime(parseFloat(e.target.value), audioCtx.currentTime, DUCK_RAMP_S);
         $('musicVolVal').textContent = Math.round(e.target.value * 100) + '%';
     });
 
@@ -1635,7 +2018,7 @@
     });
 
     $('playPauseBtn').addEventListener('click', () => {
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        if (audioCtx && audioCtx.state !== 'running') audioCtx.resume();
         localAudioPlayer.paused ? localAudioPlayer.play().catch(() => {}) : localAudioPlayer.pause();
     });
 

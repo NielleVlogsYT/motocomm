@@ -5,6 +5,8 @@ const path = require('path');
 const socketIo = require('socket.io');
 const os = require('os');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { startRelay } = require('./turn-relay');
 
 const app = express();
 
@@ -121,9 +123,29 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
+// Lets a page that was left open across an update notice that it is outdated.
+const appVersion = crypto.createHash('sha1').update(fs.readFileSync(path.join(__dirname, 'index.html'))).digest('hex');
+
+// ---------- Voice relay (TURN) ----------
+// Phones on a hotspot can't always reach each other directly (the phone that
+// IS the hotspot may hide that address from its browser; some hotspots block
+// guest-to-guest traffic). Every rider can reach this server, so it relays the
+// encrypted audio when no direct path works.
+const relays = new Map(); // server IP a rider connected to -> ICE server entry
+const relayPassword = crypto.randomBytes(16).toString('hex');
+
+function iceServersFor(ip) {
+  // UDP, same number as the HTTPS port
+  if (!relays.has(ip)) relays.set(ip, startRelay({ ip, port: server.address().port, password: relayPassword }));
+  return [relays.get(ip)];
+}
+
 // ---------- Signaling (room-scoped) ----------
 io.on('connection', (socket) => {
   console.log('Rider device linked:', socket.id);
+  const ip = socket.request.socket.localAddress; // undefined if they already hung up
+  if (ip) socket.emit('voice:ice-servers', iceServersFor(ip));
+  socket.emit('app:version', appVersion);
 
   socket.on('room:create', ({ name } = {}, cb = () => {}) => {
     if (typeof cb !== 'function') return;
@@ -270,6 +292,29 @@ io.on('connection', (socket) => {
     io.to(to).emit('voice:signal', { from: socket.id, kind, payload });
   });
 
+  // A rider's voice connection steps, so problems on a phone show up here.
+  socket.on('link:check', (cb) => { if (typeof cb === 'function') cb(); });
+
+  socket.on('voice:log', (text) => {
+    const room = rooms.get(socket.data.roomCode);
+    const m = room && room.members.get(socket.id);
+    if (m && typeof text === 'string') console.log(`[voice] ${m.name} ${text.replace(/[^\x20-\x7e]/g, '?').slice(0, 250)}`);
+  });
+
+  // Fallback voice route: audio chunks for riders this one can't link up with.
+  socket.on('voice:pcm', ({ to, kind, rate, end, data } = {}) => {
+    const code = socket.data.roomCode;
+    const room = code && rooms.get(code);
+    if (!room || !room.members.has(socket.id) || !Array.isArray(to)) return;
+    if (!['voice', 'music'].includes(kind) || !(rate >= 8000 && rate <= 96000)) return;
+    if (!Buffer.isBuffer(data) || data.length % 2 || data.length > 16384) return;
+    for (const id of new Set(to.slice(0, MAX_ROOM_SIZE))) {
+      const target = id !== socket.id && room.members.has(id) && io.sockets.sockets.get(id);
+      // A phone that can't keep up skips audio instead of hearing it late.
+      if (target && target.conn.writeBuffer.length < (kind === 'music' ? 12 : 50)) target.emit('voice:pcm', { from: socket.id, kind, rate, end: !!end, data });
+    }
+  });
+
   // Presence: am I live on the intercom? (for rider list badges)
   socket.on('voice:state', ({ online } = {}) => {
     const code = socket.data.roomCode;
@@ -358,6 +403,18 @@ io.on('connection', (socket) => {
   });
 });
 
+// On Termux, stop Android from sleeping the server when the screen turns off.
+function keepPhoneAwake() {
+  if (!process.env.TERMUX_VERSION) return;
+  const run = (cmd) => spawn(cmd, { stdio: 'ignore', detached: true });
+  run('termux-wake-lock')
+    .on('error', () => console.log('5. Could not keep this phone awake. Run `termux-wake-lock` yourself.'))
+    .on('exit', (code) => { if (!code) console.log('5. This phone stays awake for the ride, also with the screen off.'); });
+  process.on('SIGINT', () => {
+    run('termux-wake-unlock').on('error', () => process.exit()).on('spawn', () => process.exit());
+  });
+}
+
 const PORT = process.env.PORT || 3000;
 const detectedIP = getLocalIPAddress();
 
@@ -373,7 +430,6 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`3. Open browsers on all devices and go EXACTLY to:`);
   console.log(`\n   👉  https://${detectedIP}:${PORT}  👈\n`);
   console.log(`4. First device taps CREATE ROOM, shares the 4-letter code.`);
-  console.log(`5. Hosting from Termux? Run \`termux-wake-lock\` first so the`);
-  console.log(`   server keeps running when this phone's screen turns off.`);
+  keepPhoneAwake();
   console.log(`===================================================`);
 });
