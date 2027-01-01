@@ -37,7 +37,17 @@ const hears = (p) => p.evaluate(async () => {
 
 // [name, steps, should A hear B, should B hear A]
 const bothLive = async (a, b) => { await goLive(a); await sleep(500); await goLive(b); await sleep(1500); };
+const relayOnly = (p) => p.evaluate(() => {
+  const send = sendSignal;
+  sendSignal = (to, kind, c) => { if (kind !== 'candidate' || / typ relay /.test(c.candidate)) send(to, kind, c); };
+  const strip = RTCSessionDescription.prototype.toJSON;
+  RTCSessionDescription.prototype.toJSON = function () {
+    const d = strip.call(this);
+    return { ...d, sdp: d.sdp.replace(/^a=candidate:(?!.* typ relay ).*\r\n/gm, '') };
+  };
+});
 const SCENARIOS = [
+  ['no direct path between the phones: voice uses the relay', async (a, b) => { await relayOnly(a); await relayOnly(b); await bothLive(a, b); }, true, true],
   ['both go live', bothLive, true, true],
   ['both go live at the same instant', (a, b) => Promise.all([goLive(a), goLive(b)]), true, true],
   ['B refreshes and stays on standby', async (a, b) => { await bothLive(a, b); await refresh(b); }, false, true],

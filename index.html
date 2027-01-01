@@ -962,6 +962,7 @@
             ? active.id : null;
 
         renderInvite();
+        renderVoiceStatus();
 
         $('lockBadge').hidden = !state.locked;
         $('hostControls').hidden = !state.isHost;
@@ -1264,9 +1265,12 @@
     // VOICE MESH — perfect negotiation per peer pair
     // (polite = the peer with the larger socket id; resolves glare deterministically)
     // ======================================================
+    let iceServers = []; // the server's voice relay; arrives before any room reply
+    socket.on('voice:ice-servers', (list) => { iceServers = list; });
+
     function getPeer(peerId) {
         if (state.peers.has(peerId)) return state.peers.get(peerId);
-        const pc = new RTCPeerConnection({ iceServers: [] });
+        const pc = new RTCPeerConnection({ iceServers });
         const w = {
             pc, polite: state.myId > peerId, makingOffer: false, ignoreOffer: false,
             pending: [], audioEl: null, tracksAdded: false,
@@ -1301,6 +1305,7 @@
             attachRemoteStream(w, peerId, kind, stream);
         };
         pc.onconnectionstatechange = () => {
+            renderVoiceStatus();
             if (pc.connectionState === 'connected' && w.unclassified.length) {
                 // The meta signal is normally here by now; if it never arrived,
                 // fall back to add order (mic first, music second).
@@ -1402,11 +1407,22 @@
             roomStatus.textContent = 'Live — microphone muted';
             roomStatus.classList.add('status-warn');
         } else if (live) {
-            roomStatus.textContent = 'Live — everyone in the room can hear you';
+            renderVoiceStatus();
         } else {
             roomStatus.textContent = 'Standby — go live when ready';
         }
         updateMediaSession();
+    }
+
+    // Only claim riders can hear me once their audio link is really up.
+    function renderVoiceStatus() {
+        if (!state.online || state.muted) return;
+        const others = [...state.members].filter(([id]) => id !== state.myId);
+        const waiting = others.filter(([id]) => (state.peers.get(id) || { pc: {} }).pc.connectionState !== 'connected');
+        roomStatus.classList.toggle('status-warn', waiting.length > 0);
+        roomStatus.textContent = !others.length ? 'Live — waiting for other riders'
+            : waiting.length ? `Live — connecting voice to ${waiting.map(([, m]) => m.name).join(', ')}…`
+            : 'Live — everyone in the room can hear you';
     }
 
     voiceBtn.addEventListener('click', async () => {
