@@ -122,6 +122,9 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
+// Lets a page that was left open across an update notice that it is outdated.
+const appVersion = crypto.createHash('sha1').update(fs.readFileSync(path.join(__dirname, 'index.html'))).digest('hex');
+
 // ---------- Voice relay (TURN) ----------
 // Phones on a hotspot can't always reach each other directly (the phone that
 // IS the hotspot may hide that address from its browser; some hotspots block
@@ -141,6 +144,7 @@ io.on('connection', (socket) => {
   console.log('Rider device linked:', socket.id);
   const ip = socket.request.socket.localAddress; // undefined if they already hung up
   if (ip) socket.emit('voice:ice-servers', iceServersFor(ip));
+  socket.emit('app:version', appVersion);
 
   socket.on('room:create', ({ name } = {}, cb = () => {}) => {
     if (typeof cb !== 'function') return;
@@ -292,6 +296,20 @@ io.on('connection', (socket) => {
     const room = rooms.get(socket.data.roomCode);
     const m = room && room.members.get(socket.id);
     if (m && typeof text === 'string') console.log(`[voice] ${m.name} ${text.replace(/[^\x20-\x7e]/g, '?').slice(0, 250)}`);
+  });
+
+  // Fallback voice route: audio chunks for riders this one can't link up with.
+  socket.on('voice:pcm', ({ to, kind, rate, data } = {}) => {
+    const code = socket.data.roomCode;
+    const room = code && rooms.get(code);
+    if (!room || !room.members.has(socket.id) || !Array.isArray(to)) return;
+    if (!['voice', 'music'].includes(kind) || !(rate >= 8000 && rate <= 96000)) return;
+    if (!Buffer.isBuffer(data) || data.length % 2 || data.length > 16384) return;
+    for (const id of new Set(to.slice(0, MAX_ROOM_SIZE))) {
+      const target = id !== socket.id && room.members.has(id) && io.sockets.sockets.get(id);
+      // A phone that can't keep up skips audio instead of hearing it late.
+      if (target && target.conn.writeBuffer.length < 50) target.emit('voice:pcm', { from: socket.id, kind, rate, data });
+    }
   });
 
   // Presence: am I live on the intercom? (for rider list badges)

@@ -31,8 +31,12 @@ const hears = (p) => p.evaluate(async () => {
     return sum;
   };
   const before = await energy();
-  await new Promise((r) => setTimeout(r, 2500));
-  return (await energy()) > before;
+  let viaServer = false;
+  for (let i = 0; i < 50; i++) { // the fake microphone only beeps now and then
+    await new Promise((r) => setTimeout(r, 50));
+    for (const pl of pcmPlayers.values()) if (pl.voice && analyserRms(pl.voice.analyser) > 0.01) viaServer = true;
+  }
+  return viaServer || (await energy()) > before;
 });
 
 // [name, steps, should A hear B, should B hear A]
@@ -45,7 +49,21 @@ const relayOnly = (p) => p.evaluate(() => {
     send(to, kind, c);
   };
 });
+// No WebRTC link at all: voice has to take the page's own connection.
+const noLink = (p) => p.evaluate(() => {
+  const send = sendSignal;
+  sendSignal = (to, kind, c) => {
+    if (kind === 'candidate') return;
+    if (kind === 'description') c.sdp = c.sdp.replace(/^a=candidate:.*\r\n/gm, '');
+    send(to, kind, c);
+  };
+});
 const SCENARIOS = [
+  ['no link at all: voice goes through the server', async (a, b) => { await noLink(a); await noLink(b); await bothLive(a, b); await sleep(6000); }, true, true],
+  ['no link at all, B only listens on standby', async (a, b) => { await noLink(a); await noLink(b); await goLive(a); await sleep(6500); }, false, true],
+  ['no link at all, B drops and resumes', async (a, b) => {
+    await noLink(a); await noLink(b); await bothLive(a, b); await sleep(5000); await dropSocket(b); await sleep(500); await resumeSocket(b); await sleep(6000);
+  }, true, true],
   ['no direct path between the phones: voice uses the relay', async (a, b) => { await relayOnly(a); await relayOnly(b); await bothLive(a, b); }, true, true],
   ['both go live', bothLive, true, true],
   ['both go live at the same instant', (a, b) => Promise.all([goLive(a), goLive(b)]), true, true],

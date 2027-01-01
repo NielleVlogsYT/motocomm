@@ -305,6 +305,11 @@
 
     const $ = (id) => document.getElementById(id);
     const socket = io();
+    let appVersion = null;
+    socket.on('app:version', (v) => {
+        if (appVersion && v !== appVersion) location.reload(); // the server was updated while this page stayed open
+        appVersion = v;
+    });
 
     // Escape user-controlled text (rider names) before it goes anywhere near
     // innerHTML — names arrive from other riders' clients and must never be
@@ -341,6 +346,9 @@
                 rampMusicGain(w.musicGain, level);
             }
         }
+        for (const [id, p] of pcmPlayers) {
+            if (p.music && (state.members.get(id) || {}).name === name) rampMusicGain(p.music.gain, level);
+        }
     }
 
     // ======================================================
@@ -376,6 +384,11 @@
     const DUCK_SIDECHAIN = !/iPad|iPhone|iPod/.test(navigator.userAgent)
         && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+    // Riders I can't link up with directly or through the relay: they get my
+    // audio over the page's own connection instead (see FALLBACK VOICE ROUTE).
+    const viaServer = new Set();   // rider ids I send to this way
+    const pcmPlayers = new Map();  // rider id -> { voice, music } I receive this way
+
     const duckCtl = { ducked: false, lastVoiceTs: 0, micAnalyser: null, buf: null };
 
     function duckFactor() {
@@ -394,6 +407,7 @@
         for (const [id, w] of state.peers) {
             if (w.musicGain) rampMusicGain(w.musicGain, peerMusicLevel((state.members.get(id) || {}).name));
         }
+        for (const [id, p] of pcmPlayers) if (p.music) rampMusicGain(p.music.gain, peerMusicLevel((state.members.get(id) || {}).name));
     }
     function analyserRms(analyser) {
         if (!analyser) return 0;
@@ -420,6 +434,7 @@
                 for (const w of state.peers.values()) {
                     if (w.voiceAnalyser && analyserRms(w.voiceAnalyser) > DUCK_THRESHOLD) { speaking = true; break; }
                 }
+                for (const p of pcmPlayers.values()) if (p.voice && analyserRms(p.voice.analyser) > DUCK_THRESHOLD) speaking = true;
             }
         } else {
             // presence mode: any live rider (me included) means a conversation
@@ -709,6 +724,8 @@
     function teardown(reason) {
         for (const id of [...state.peers.keys()]) closePeer(id, false);
         state.peers.clear();
+        for (const id of [...pcmPlayers.keys()]) closePcmPlayer(id);
+        viaServer.clear();
         state.members.clear();
         state.roomCode = null; state.rejoinToken = null; state.hostId = null; state.isHost = false; state.locked = false;
         state.online = false; state.muted = false;
@@ -795,6 +812,8 @@
         const m = state.members.get(id);
         state.members.delete(id);
         closePeer(id, true);
+        closePcmPlayer(id);
+        viaServer.delete(id);
         renderRoom();
         if (m) announce(`${m.name} left the room.`);
     });
@@ -818,6 +837,8 @@
             const up = w.pc.connectionState === 'connected' && w.pc.signalingState === 'stable';
             if (!up || !state.members.has(id)) closePeer(id, false);
         }
+        for (const id of viaServer) if (!state.members.has(id)) viaServer.delete(id);
+        for (const id of [...pcmPlayers.keys()]) if (!state.members.has(id)) closePcmPlayer(id);
         for (const id of state.members.keys()) {
             if (id === state.myId || state.peers.has(id)) continue;
             // On a held seat the other rider may still keep a dead connection to
@@ -841,6 +862,8 @@
             state.peers.delete(oldId);
             state.peers.set(id, w);
             w.id = id;
+            if (viaServer.delete(oldId)) viaServer.add(id);
+            closePcmPlayer(oldId);
             if (w.audioEl) w.audioEl.dataset.peer = id;
             w.polite = state.myId > id; // ids changed — re-derive the negotiation role
         }
@@ -1158,7 +1181,73 @@
             micSource = ctx.createMediaStreamSource(localStream);
             micSource.connect(micGainNode);
         }
+        startPcmSender();
     }
+
+    // ======================================================
+    // FALLBACK VOICE ROUTE
+    // Some phone pairs never get a WebRTC link, not even through the relay
+    // (seen: Android as the hotspot + iPhone). Their audio travels over the
+    // socket that already loads the room: plain PCM, which a hotspot carries
+    // easily. Needs a little more battery and has a little more delay.
+    // ======================================================
+    let pcmReady = null;    // the worklet module, loaded once
+    let pcmSender = null;
+    function loadPcm() {
+        pcmReady ||= ensureAudioContext().audioWorklet.addModule('/js/pcm-worklet.js');
+        return pcmReady;
+    }
+
+    async function startPcmSender() {
+        if (pcmSender) return;
+        try {
+            await loadPcm();
+            if (pcmSender) return;
+            pcmSender = new AudioWorkletNode(audioCtx, 'pcm-sender', { numberOfInputs: 2, numberOfOutputs: 1 });
+            micGainNode.connect(pcmSender, 0, 0);
+            musicGainNode.connect(pcmSender, 0, 1);
+            pcmSender.connect(audioCtx.destination); // silent, but keeps the node running
+            pcmSender.port.onmessage = ({ data }) => {
+                if (!state.online || !viaServer.size || !socket.connected) return;
+                if (socket.io.engine.writeBuffer.length > 50) return; // too slow: skip audio rather than lag
+                socket.emit('voice:pcm', { to: [...viaServer], ...data });
+            };
+        } catch (err) {
+            pcmReady = null; // try again on the next GO LIVE
+            socket.emit('voice:log', `fallback voice unavailable: ${err.message}`);
+        }
+    }
+
+    function pcmPlayer(id, kind) {
+        if (!pcmPlayers.has(id)) pcmPlayers.set(id, {});
+        const players = pcmPlayers.get(id);
+        if (!players[kind]) {
+            const node = new AudioWorkletNode(audioCtx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [1] });
+            const gain = audioCtx.createGain();
+            if (kind === 'music') gain.gain.value = peerMusicLevel((state.members.get(id) || {}).name) * duckFactor();
+            const analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 512;
+            node.connect(gain);
+            gain.connect(audioCtx.destination);
+            node.connect(analyser);
+            players[kind] = { node, gain, analyser };
+        }
+        return players[kind];
+    }
+
+    function closePcmPlayer(id) {
+        for (const p of Object.values(pcmPlayers.get(id) || {})) {
+            p.node.port.postMessage(null);
+            p.gain.disconnect();
+        }
+        pcmPlayers.delete(id);
+    }
+
+    socket.on('voice:pcm', async ({ from, kind, rate, data }) => {
+        try { await loadPcm(); } catch { pcmReady = null; return; }
+        if (!state.members.has(from)) return;
+        pcmPlayer(from, kind).node.port.postMessage({ rate, data });
+    });
 
     // ---------- Opus SDP tuning ----------
     // Broadcast music deserves stereo + bitrate headroom; intercom voice gets
@@ -1310,9 +1399,8 @@
         };
         pc.onconnectionstatechange = () => {
             renderVoiceStatus();
-            logVoice(w.id, pc.connectionState);
-            // Chrome forgets the details once a link has failed, so look while it still tries.
-            if (pc.connectionState === 'connecting') setTimeout(() => { if (pc.connectionState === 'connecting') logRoutes(w.id, pc); }, 7000);
+            if (pc.connectionState === 'connected') viaServer.delete(w.id);
+            if (!viaServer.has(w.id)) logVoice(w.id, pc.connectionState); // retries behind the fallback stay quiet
             if (pc.connectionState === 'connected' && w.unclassified.length) {
                 // The meta signal is normally here by now; if it never arrived,
                 // fall back to add order (mic first, music second).
@@ -1330,6 +1418,16 @@
                 if (state.online && micDestNode) attachLocalTracks(w2, w.id); // re-attach our audio on the fresh connection
             }
         };
+
+        // No link after a few seconds: send my audio over the page's connection.
+        // The link keeps retrying and takes over again if it ever comes up.
+        setTimeout(() => {
+            if (state.peers.get(w.id) !== w || pc.connectionState === 'connected' || viaServer.has(w.id)) return;
+            logRoutes(w.id, pc);
+            viaServer.add(w.id);
+            logVoice(w.id, 'no link, sending voice through the server');
+            renderVoiceStatus();
+        }, 6000);
 
         state.peers.set(peerId, w);
         return w;
@@ -1353,11 +1451,13 @@
         socket.emit('voice:log', `-> ${other}: ${text}`);
     }
 
-    // Why is it stuck? One line per kind of route: packets sent and answered.
+    // Why is there no link? One line per kind of route: packets sent and answered.
     async function logRoutes(peerId, pc) {
         const stats = await pc.getStats().catch(() => new Map());
         const routes = {};
+        const found = { 'local-candidate': 0, 'remote-candidate': 0 };
         stats.forEach((s) => {
+            if (s.type in found) found[s.type]++;
             if (s.type !== 'candidate-pair') return;
             const kind = (id) => (stats.get(id) || {}).candidateType || '?';
             const r = routes[`${kind(s.localCandidateId)}>${kind(s.remoteCandidateId)}`] ||= { pairs: 0, sent: 0, answered: 0, asked: 0 };
@@ -1366,7 +1466,7 @@
         for (const [name, r] of Object.entries(routes)) {
             logVoice(peerId, `${name}: ${r.pairs} pairs, sent ${r.sent}, answered ${r.answered}, got asked ${r.asked}`);
         }
-        logVoice(peerId, `browser: ${navigator.userAgent}`);
+        logVoice(peerId, `routes found: mine ${found['local-candidate']}, theirs ${found['remote-candidate']}`);
     }
 
     function closePeer(peerId, emitBye) {
@@ -1415,7 +1515,7 @@
                 }
             } else if (kind === 'candidate') {
                 if (!w.pc.remoteDescription) { w.pending.push(payload); return; }
-                await w.pc.addIceCandidate(payload).catch(() => {});
+                if (!w.ignoreOffer) await w.pc.addIceCandidate(payload);
             } else if (kind === 'meta') {
                 // Sender labels its two streams so music can be mixed
                 // independently of voice on this listener's side.
@@ -1460,11 +1560,11 @@
     function renderVoiceStatus() {
         if (!state.online || state.muted) return;
         const others = [...state.members].filter(([id]) => id !== state.myId);
-        const waiting = others.filter(([id]) => (state.peers.get(id) || { pc: {} }).pc.connectionState !== 'connected');
+        const waiting = others.filter(([id]) => !viaServer.has(id) && (state.peers.get(id) || { pc: {} }).pc.connectionState !== 'connected');
         roomStatus.classList.toggle('status-warn', waiting.length > 0);
         roomStatus.textContent = !others.length ? 'Live — waiting for other riders'
             : waiting.length ? `Live — connecting voice to ${waiting.map(([, m]) => m.name).join(', ')}…`
-            : 'Live — everyone in the room can hear you';
+            : `Live — everyone in the room can hear you${viaServer.size ? ' (through the host phone)' : ''}`;
     }
 
     voiceBtn.addEventListener('click', async () => {

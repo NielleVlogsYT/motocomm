@@ -118,12 +118,15 @@ function startRelay({ ip, port, password, lifetime = LIFETIME_S }) {
 
   // phone -> other rider
   function forward(call, peer, data) {
-    if (call && call.ready && peer && peer.port && permitted(call, peer.address)) call.socket.send(data, peer.port, peer.address);
+    if (!call || !call.ready || !peer || !peer.port || !permitted(call, peer.address)) return;
+    call.sent++;
+    call.socket.send(data, peer.port, peer.address);
   }
 
   // other rider -> phone
   function deliver(call, from, data) {
-    if (!permitted(call, from.address)) return;
+    if (!permitted(call, from.address)) { call.refused.add(from.address); return; }
+    call.received++;
     const channel = call.channelOf.get(`${from.address}:${from.port}`);
     let out;
     if (channel) {
@@ -185,9 +188,13 @@ function startRelay({ ip, port, password, lifetime = LIFETIME_S }) {
       if ((req.get(A.FAMILY) || [1])[0] !== 1) return fail(440, 'Address Family not Supported');
       const fresh = {
         phone, txId: req.txId, socket: dgram.createSocket('udp4'), ready: false,
-        permissions: new Map(), channels: new Map(), channelOf: new Map(), expires: Date.now() + lifetime * 1000,
+        permissions: new Map(), channels: new Map(), channelOf: new Map(), sent: 0, received: 0, refused: new Set(), expires: Date.now() + lifetime * 1000,
       };
       calls.set(id, fresh);
+      setTimeout(() => {
+        if (phone.address === ip && !fresh.sent) return; // the server phone asks once per network it has
+        console.log(`[relay] ${id}: sent ${fresh.sent}, received ${fresh.received}, allows ${[...fresh.permissions.keys()].join(' ') || 'nobody'}, refused ${[...fresh.refused].join(' ') || 'nobody'}`);
+      }, 6000).unref();
       fresh.socket.on('error', (e) => {
         warn(e);
         if (!fresh.ready) { calls.delete(id); fail(508, 'Insufficient Capacity'); }
