@@ -34,8 +34,10 @@ class PcmSender extends AudioWorkletProcessor {
 
 // Plays received chunks as one continuous stream, behind a small jitter buffer.
 class PcmPlayer extends AudioWorkletProcessor {
-  constructor() {
+  constructor({ processorOptions: { limit } }) {
     super();
+    this.limit = limit; // loudest sample allowed, protects the rider's ears
+    this.level = 0;
     this.queue = []; // Float32Array chunks
     this.held = 0; // samples queued
     this.pos = 0; // read position inside queue[0]
@@ -73,7 +75,9 @@ class PcmPlayer extends AudioWorkletProcessor {
       const now = this.queue[0];
       const at = Math.floor(this.pos);
       const next = at + 1 < now.length ? now[at + 1] : this.queue[1] ? this.queue[1][0] : now[at];
-      this.last = out[i] = now[at] + (next - now[at]) * (this.pos - at);
+      const x = now[at] + (next - now[at]) * (this.pos - at);
+      this.level = Math.max(Math.abs(x), this.level * 0.9998);
+      this.last = out[i] = x * Math.min(1, this.limit / this.level || 1);
       this.pos += this.rate / sampleRate;
     }
     return this.open;
