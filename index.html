@@ -374,7 +374,7 @@
     const DUCK_HOLD_MS = 1500;    // keep music low this long after the last speech
     const DUCK_RAMP_S = 0.12;     // gain ramp time constant (click-free)
     const DUCK_POLL_MS = 100;
-    const DUCK_THRESHOLD = 0.015; // RMS that counts as speech (AGC'd mic, DTX'd silence)
+    const DUCK_THRESHOLD = 0.015; // RMS that counts as speech (AGC'd mic)
 
     function loadDuckSettings() {
         try {
@@ -971,14 +971,16 @@
     // A phone that paused the page or changed network can leave a dead
     // connection that still looks open for over a minute. Ask, and reconnect
     // at once if no answer comes.
-    let linkCheck = false;
+    let linkCheck = false, lastHeard = 0;
+    socket.onAny(() => { lastHeard = Date.now(); });
     function checkLink() {
         if (socket.disconnected) { socket.connect(); return; } // now, not on the next backoff tick
         if (linkCheck || !state.roomCode) return;
         linkCheck = true;
+        const asked = Date.now();
         socket.timeout(4000).emit('link:check', (err) => {
             linkCheck = false;
-            if (!err || socket.disconnected) return;
+            if (!err || socket.disconnected || lastHeard > asked) return; // slow is not dead
             // The browser may reuse a dead connection for the first request; a WebSocket is always new.
             if (socket.io.engine.transport.name === 'websocket') {
                 Object.assign(socket.io.opts, { transports: ['websocket', 'polling'], tryAllTransports: true });
@@ -1408,7 +1410,8 @@
             pcmSender.connect(audioCtx.destination); // silent, but keeps the node running
             pcmSender.port.onmessage = ({ data }) => {
                 if (!state.online || !viaServer.size || !socket.connected) return;
-                if (socket.io.engine.writeBuffer.length > 50) return; // too slow: skip audio rather than lag
+                // Too slow: skip audio rather than lag, and music long before voice.
+                if (socket.io.engine.writeBuffer.length > (data.kind === 'music' ? 12 : 50)) return;
                 socket.emit('voice:pcm', { to: [...viaServer], ...data });
             };
         } catch (err) {
@@ -1416,6 +1419,14 @@
             socket.emit('voice:log', `fallback voice unavailable: ${err.message}`);
         }
     }
+
+    // Choppy sound shows in the server's log too.
+    const stalls = { voice: 0, music: 0 };
+    setInterval(() => {
+        if (!stalls.voice && !stalls.music) return;
+        socket.emit('voice:log', `heard ${stalls.voice} voice and ${stalls.music} music breaks in 30 s (${socket.connected ? socket.io.engine.transport.name : 'offline'})`);
+        stalls.voice = stalls.music = 0;
+    }, 30000);
 
     function pcmPlayer(id, kind) {
         if (!pcmPlayers.has(id)) pcmPlayers.set(id, {});
@@ -1429,6 +1440,7 @@
             node.connect(gain);
             gain.connect(audioCtx.destination);
             node.connect(analyser);
+            node.port.onmessage = () => { stalls[kind]++; };
             players[kind] = { node, gain, analyser };
         }
         return players[kind];
@@ -1442,15 +1454,15 @@
         pcmPlayers.delete(id);
     }
 
-    socket.on('voice:pcm', async ({ from, kind, rate, data }) => {
+    socket.on('voice:pcm', async ({ from, kind, rate, end, data }) => {
         try { await loadPcm(); } catch { pcmReady = null; return; }
         if (!state.members.has(from)) return;
-        pcmPlayer(from, kind).node.port.postMessage({ rate, data });
+        pcmPlayer(from, kind).node.port.postMessage({ rate, end, data });
     });
 
     // ---------- Opus SDP tuning ----------
-    // Broadcast music deserves stereo + bitrate headroom; intercom voice gets
-    // DTX so the hotspot carries silence for free. Sections are matched by
+    // Broadcast music deserves stereo + bitrate headroom; intercom voice
+    // gets error correction, and no DTX: it clips quiet word endings. Sections are matched by
     // msid stream id (not m-line order) so tuning survives track reordering.
     function tuneOpusSdp(sdp) {
         if (!sdp || !micDestNode || !musicDestNode) return sdp;
@@ -1477,7 +1489,7 @@
 
             const params = profile === 'music'
                 ? 'stereo=1;maxaveragebitrate=128000'
-                : 'maxaveragebitrate=32000;usedtx=1';
+                : 'maxaveragebitrate=48000;useinbandfec=1';
 
             const idx = lines.findIndex((l) => l.startsWith('a=fmtp:' + pt + ' '));
             if (idx === -1) {
@@ -1485,7 +1497,7 @@
             } else {
                 const kept = lines[idx].slice(('a=fmtp:' + pt + ' ').length)
                     .split(';').map((s) => s.trim()).filter(Boolean)
-                    .filter((kv) => !/^(stereo|maxaveragebitrate|usedtx|cbr)=/.test(kv));
+                    .filter((kv) => !/^(stereo|maxaveragebitrate|usedtx|useinbandfec|cbr)=/.test(kv));
                 lines[idx] = 'a=fmtp:' + pt + ' ' + kept.concat(params).join(';');
             }
             blocks[b] = lines.join('\r\n');
@@ -1591,6 +1603,8 @@
             }
         };
         pc.ontrack = (e) => {
+            // A little more buffer rides out Wi-Fi hiccups (where the browser supports it).
+            if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 120;
             const stream = e.streams[0];
             const kind = classifyRemoteStream(w, stream);
             if (!kind) { w.unclassified.push(stream); return; }
@@ -1599,7 +1613,9 @@
         pc.onconnectionstatechange = () => {
             renderVoiceStatus();
             if (pc.connectionState === 'connected') viaServer.delete(w.id);
-            if (!viaServer.has(w.id)) logVoice(w.id, pc.connectionState); // retries behind the fallback stay quiet
+            // The link dropped: bridge the gap until it is back instead of going silent.
+            if (pc.connectionState === 'disconnected') viaServer.add(w.id);
+            if (!viaServer.has(w.id) || pc.connectionState === 'disconnected') logVoice(w.id, pc.connectionState); // retries behind the fallback stay quiet
             if (pc.connectionState === 'connected' && w.unclassified.length) {
                 // The meta signal is normally here by now; if it never arrived,
                 // fall back to add order (mic first, music second).
@@ -1626,7 +1642,7 @@
             viaServer.add(w.id);
             logVoice(w.id, 'no link, sending voice through the server');
             renderVoiceStatus();
-        }, 6000);
+        }, 3000);
 
         state.peers.set(peerId, w);
         return w;
@@ -1790,6 +1806,7 @@
                 renderRoom();
             } catch (err) {
                 console.error(err);
+                socket.emit('voice:log', `mic failed: ${err.name} ${err.message}`);
                 micFailed = true;
                 roomStatus.textContent = 'Microphone blocked — allow mic access and try again.';
                 roomStatus.classList.add('status-error');

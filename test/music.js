@@ -54,10 +54,15 @@ const hears = async (p, ms) => {
 (async () => {
   if (!server.listening) await new Promise((r) => server.once('listening', r));
   const { port } = server.address();
-  const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  // Two browsers, because one opens at most 16 microphones.
+  const browsers = await Promise.all([1, 2].map(() => chromium.launch({
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+  })));
 
   async function pair({ agents = [], link = true, portB = port } = {}) {
     const pages = [];
+    browsers.reverse();
+    const [browser] = browsers;
     for (const [i, at] of [port, portB].entries()) {
       const ctx = await browser.newContext({ ignoreHTTPSErrors: true, permissions: ['microphone'], ...(agents[i] && { userAgent: agents[i] }) });
       const page = await ctx.newPage();
@@ -89,8 +94,10 @@ const hears = async (p, ms) => {
     const [a, b] = await pair(options);
     await sleep(2500);
     await b.click('#muteBtn');
+    // The fake mic only beeps for a moment, easily missed between two looks; talk for longer.
+    await a.evaluate(() => { const o = audioCtx.createOscillator(); o.frequency.value = 300; const g = audioCtx.createGain(); g.gain.value = 0.2; o.connect(g); g.connect(micGainNode); o.start(); });
     await play(a, 1000);
-    const { low } = await musicLevel(b, 4000); // the fake mic beeps about once a second
+    const { low } = await musicLevel(b);
     check(`${name}: music dips to 25% while A talks, not lower`, low > 0.2 && low < 0.35 || low.toFixed(2), true);
   }
   async function deadLink() {
@@ -126,7 +133,21 @@ const hears = async (p, ms) => {
     check('and still muted', await b.evaluate(() => state.muted && micGainNode.gain.value === 0 && $('muteBtn').textContent.trim()), 'Unmute mic');
   }
 
+  async function bridged() {
+    const [a] = await pair();
+    await sleep(2500);
+    const sends = (linkState) => a.evaluate((s) => {
+      const { pc } = [...state.peers.values()][0];
+      if (s) { Object.defineProperty(pc, 'connectionState', { value: s, configurable: true }); pc.onconnectionstatechange(); }
+      return viaServer.size;
+    }, linkState);
+    check('direct link up: nothing goes through the server', await sends(), 0);
+    check('link drops: voice takes the server at once', await sends('disconnected'), 1);
+    check('link is back: voice leaves the server', await sends('connected'), 0);
+  }
+
   await Promise.all([
+    bridged(),
     fullLevel('direct link', {}),
     fullLevel('direct link, from an iPhone', { agents: [IPHONE] }),
     fullLevel('through the server', { link: false }, 9000), // 9 kHz is lost at voice quality
@@ -136,7 +157,7 @@ const hears = async (p, ms) => {
     deadLink(),
     unloaded(),
   ]);
-  await browser.close();
+  await Promise.all(browsers.map((b) => b.close()));
   console.log(`\n${failed ? `${failed} failed` : 'all passed'}`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('TEST CRASH:', e.message); process.exit(1); });

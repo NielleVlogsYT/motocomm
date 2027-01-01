@@ -302,7 +302,7 @@ io.on('connection', (socket) => {
   });
 
   // Fallback voice route: audio chunks for riders this one can't link up with.
-  socket.on('voice:pcm', ({ to, kind, rate, data } = {}) => {
+  socket.on('voice:pcm', ({ to, kind, rate, end, data } = {}) => {
     const code = socket.data.roomCode;
     const room = code && rooms.get(code);
     if (!room || !room.members.has(socket.id) || !Array.isArray(to)) return;
@@ -311,7 +311,7 @@ io.on('connection', (socket) => {
     for (const id of new Set(to.slice(0, MAX_ROOM_SIZE))) {
       const target = id !== socket.id && room.members.has(id) && io.sockets.sockets.get(id);
       // A phone that can't keep up skips audio instead of hearing it late.
-      if (target && target.conn.writeBuffer.length < 50) target.emit('voice:pcm', { from: socket.id, kind, rate, data });
+      if (target && target.conn.writeBuffer.length < (kind === 'music' ? 12 : 50)) target.emit('voice:pcm', { from: socket.id, kind, rate, end: !!end, data });
     }
   });
 
