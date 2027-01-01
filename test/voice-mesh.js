@@ -39,11 +39,10 @@ const hears = (p) => p.evaluate(async () => {
 const bothLive = async (a, b) => { await goLive(a); await sleep(500); await goLive(b); await sleep(1500); };
 const relayOnly = (p) => p.evaluate(() => {
   const send = sendSignal;
-  sendSignal = (to, kind, c) => { if (kind !== 'candidate' || / typ relay /.test(c.candidate)) send(to, kind, c); };
-  const strip = RTCSessionDescription.prototype.toJSON;
-  RTCSessionDescription.prototype.toJSON = function () {
-    const d = strip.call(this);
-    return { ...d, sdp: d.sdp.replace(/^a=candidate:(?!.* typ relay ).*\r\n/gm, '') };
+  sendSignal = (to, kind, c) => {
+    if (kind === 'candidate' && !/ typ relay /.test(c.candidate)) return;
+    if (kind === 'description') c.sdp = c.sdp.replace(/^a=candidate:(?!.* typ relay ).*\r\n/gm, '');
+    send(to, kind, c);
   };
 });
 const SCENARIOS = [
@@ -76,7 +75,11 @@ const SCENARIOS = [
   if (!server.listening) await new Promise((r) => server.once('listening', r));
   const base = `https://localhost:${server.address().port}`;
   const browser = await chromium.launch({
-    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+    args: [
+      // Chrome is phasing out edits to the local description; fail on them like a phone with that rule on.
+      '--force-fieldtrials=WebRTC-NoSdpMangleAllowForTesting/Enabled/',
+      '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required',
+    ],
   });
 
   async function open() {

@@ -313,6 +313,13 @@ io.on('connection', (socket) => {
     io.to(to).emit('voice:signal', { from: socket.id, kind, payload });
   });
 
+  // A rider's voice connection steps, so problems on a phone show up here.
+  socket.on('voice:log', (text) => {
+    const room = rooms.get(socket.data.roomCode);
+    const m = room && room.members.get(socket.id);
+    if (m && typeof text === 'string') console.log(`[voice] ${m.name} ${text.replace(/[^\x20-\x7e]/g, '?').slice(0, 250)}`);
+  });
+
   // Presence: am I live on the intercom? (for rider list badges)
   socket.on('voice:state', ({ online } = {}) => {
     const code = socket.data.roomCode;

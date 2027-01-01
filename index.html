@@ -1283,17 +1283,19 @@
         };
 
         pc.onicecandidate = (e) => {
-            if (e.candidate) sendSignal(peerId, 'candidate', e.candidate.toJSON());
+            if (!e.candidate) return;
+            logVoice(peerId, `my route: ${e.candidate.type} ${e.candidate.protocol} ${e.candidate.address}`);
+            sendSignal(peerId, 'candidate', e.candidate.toJSON());
         };
+        pc.onicecandidateerror = (e) => logVoice(peerId, `relay unreachable: ${e.errorCode} ${e.errorText}`);
         pc.onnegotiationneeded = async () => {
             try {
                 w.makingOffer = true;
                 const offer = await pc.createOffer();
-                offer.sdp = tuneOpusSdp(offer.sdp);
                 await pc.setLocalDescription(offer);
-                sendSignal(peerId, 'description', pc.localDescription.toJSON());
+                sendDescription(peerId, pc);
             } catch (err) {
-                console.warn('negotiation failed', err);
+                logVoice(peerId, `setup failed: ${err.message}`);
             } finally {
                 w.makingOffer = false;
             }
@@ -1306,6 +1308,7 @@
         };
         pc.onconnectionstatechange = () => {
             renderVoiceStatus();
+            logVoice(peerId, pc.connectionState);
             if (pc.connectionState === 'connected' && w.unclassified.length) {
                 // The meta signal is normally here by now; if it never arrived,
                 // fall back to add order (mic first, music second).
@@ -1330,6 +1333,20 @@
 
     function sendSignal(to, kind, payload) {
         socket.emit('voice:signal', { to, kind, payload });
+    }
+
+    // Chrome rejects edits to the description we apply locally, so only the copy
+    // for the other rider is tuned (their encoder is what reads these settings).
+    function sendDescription(to, pc) {
+        const { type, sdp } = pc.localDescription;
+        sendSignal(to, 'description', { type, sdp: tuneOpusSdp(sdp) });
+    }
+
+    // Phones have no visible console, so voice problems show in the server's log.
+    function logVoice(peerId, text) {
+        const other = (state.members.get(peerId) || {}).name || peerId;
+        console.info('voice', other, text);
+        socket.emit('voice:log', `-> ${other}: ${text}`);
     }
 
     function closePeer(peerId, emitBye) {
@@ -1367,9 +1384,8 @@
                     // live riders attach their mic/music before answering.
                     if (state.online && !w.tracksAdded && micDestNode) attachLocalTracks(w, from);
                     const answer = await w.pc.createAnswer();
-                    answer.sdp = tuneOpusSdp(answer.sdp);
                     await w.pc.setLocalDescription(answer);
-                    sendSignal(from, 'description', w.pc.localDescription.toJSON());
+                    sendDescription(from, w.pc);
                 }
             } else if (kind === 'candidate') {
                 if (!w.pc.remoteDescription) { w.pending.push(payload); return; }
@@ -1384,7 +1400,7 @@
                 }
             }
         } catch (err) {
-            console.warn('voice:signal error', kind, err);
+            logVoice(from, `${kind} failed: ${err.message}`);
         }
     });
 
@@ -1441,6 +1457,7 @@
                     const w = getPeer(id);
                     if (!w.tracksAdded) attachLocalTracks(w, id);
                 }
+                socket.emit('voice:log', `live, ${navigator.userAgent}`);
                 socket.emit('voice:state', { online: true });
                 const me = state.members.get(state.myId);
                 if (me) me.online = true;
