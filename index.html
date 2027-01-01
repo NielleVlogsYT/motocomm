@@ -454,48 +454,6 @@
     }
     setInterval(pollDucking, DUCK_POLL_MS);
 
-    // ======================================================
-    // FEEDBACK GUARD — two phones on loudspeaker near each other howl.
-    // A howl is one loud, steady tone; speech never holds a single pitch
-    // that purely. Closing my mic for a moment breaks the loop, and each
-    // repeat closes it for longer.
-    // ======================================================
-    const howl = { analyser: null, bins: null, bin: -1, count: 0, holdMs: 0, until: 0, lastEnd: 0 };
-    function pollHowl() {
-        if (!howl.analyser || !state.online) return;
-        const now = performance.now();
-        if (howl.until) {
-            if (now < howl.until) return;
-            howl.until = 0;
-            howl.lastEnd = now;
-            micGuardNode.gain.setTargetAtTime(1, audioCtx.currentTime, 0.05);
-            updateVoiceButton();
-        }
-        howl.bins ||= new Float32Array(howl.analyser.frequencyBinCount);
-        howl.analyser.getFloatFrequencyData(howl.bins);
-        let total = 0, best = 0;
-        const power = (i) => 10 ** ((howl.bins[i] || -Infinity) / 10);
-        for (let i = 1; i < howl.bins.length; i++) {
-            total += power(i);
-            if (howl.bins[i] > howl.bins[best] || !best) best = i;
-        }
-        let peak = 0;
-        for (let i = best - 2; i <= best + 2; i++) peak += power(i);
-        const hz = best * audioCtx.sampleRate / howl.analyser.fftSize;
-        const tonal = hz > 400 && total > 0.0005 && peak / total > 0.5;
-        howl.count = tonal && Math.abs(best - howl.bin) <= 3 ? howl.count + 1 : 0;
-        howl.bin = best;
-        if (howl.count < 3) return;
-        howl.count = 0;
-        howl.holdMs = now - howl.lastEnd < 10000 ? Math.min(Math.max(howl.holdMs * 2, 2000), 16000) : 2000;
-        howl.until = now + howl.holdMs;
-        micGuardNode.gain.cancelScheduledValues(audioCtx.currentTime);
-        micGuardNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.01);
-        socket.emit('voice:log', `feedback at ${Math.round(hz)} Hz, mic closed for ${howl.holdMs / 1000} s`);
-        updateVoiceButton();
-    }
-    setInterval(pollHowl, 60);
-
     // ---------- Ducking controls (music card) ----------
     function renderDuckUi() {
         $('duckToggle').setAttribute('aria-pressed', String(duck.enabled));
@@ -1176,7 +1134,7 @@
     // Receive side: each peer's music is mixed through a per-peer gain
     // node driven by the slider next to their name in the Riders card.
     // ======================================================
-    let audioCtx, micGuardNode, micGainNode, musicGainNode, micDestNode, musicDestNode, micSource;
+    let audioCtx, micGainNode, musicGainNode, micDestNode, musicDestNode, micSource;
 
     function ensureAudioContext() {
         if (!audioCtx) {
@@ -1201,13 +1159,7 @@
 
             micGainNode = ctx.createGain();
             micGainNode.gain.value = state.muted ? 0 : $('micGain').value;
-            micGuardNode = ctx.createGain(); // closed for a moment when feedback starts
-            micGainNode.connect(micGuardNode);
-            micGuardNode.connect(micDestNode);
-            howl.analyser = ctx.createAnalyser();
-            howl.analyser.fftSize = 2048;
-            howl.analyser.smoothingTimeConstant = 0;
-            micGainNode.connect(howl.analyser);
+            micGainNode.connect(micDestNode);
 
             musicGainNode = ctx.createGain();
             musicGainNode.gain.value = $('musicVolume').value * duckFactor();
@@ -1218,7 +1170,7 @@
 
             // Ducking tap: POST-gain, so a muted mic reads silence and can
             // never duck the music while you're not talking to the room.
-            if (DUCK_SIDECHAIN && !duckCtl.micAnalyser) {
+            if (!duckCtl.micAnalyser) {
                 duckCtl.micAnalyser = ctx.createAnalyser();
                 duckCtl.micAnalyser.fftSize = 512;
                 micGainNode.connect(duckCtl.micAnalyser);
@@ -1295,8 +1247,8 @@
         renderMics(mics, track);
         // A headset that is connected but has no working mic delivers pure silence.
         mic.timer = setTimeout(() => {
-            if (!state.online || state.muted || howl.until || !+$('micGain').value) return;
-            const silent = analyserRms(howl.analyser) === 0;
+            if (!state.online || state.muted || !+$('micGain').value) return;
+            const silent = analyserRms(duckCtl.micAnalyser) === 0;
             socket.emit('voice:log', `mic "${track.label}", ${silent ? 'SILENT' : 'ok'}, ${audioCtx.sampleRate} Hz, can use: ${mics.map((d) => d.label).join(' / ')}`);
             if (silent) showMicHint('No sound from this microphone. Try another one.');
         }, 4000);
@@ -1369,7 +1321,7 @@
             await loadPcm();
             if (pcmSender) return;
             pcmSender = new AudioWorkletNode(audioCtx, 'pcm-sender', { numberOfInputs: 2, numberOfOutputs: 1 });
-            micGuardNode.connect(pcmSender, 0, 0);
+            micGainNode.connect(pcmSender, 0, 0);
             musicGainNode.connect(pcmSender, 0, 1);
             pcmSender.connect(audioCtx.destination); // silent, but keeps the node running
             pcmSender.port.onmessage = ({ data }) => {
@@ -1724,11 +1676,6 @@
     // Only claim riders can hear me once their audio link is really up.
     function renderVoiceStatus() {
         if (!state.online || state.muted) return;
-        if (howl.until) {
-            roomStatus.classList.add('status-warn');
-            roomStatus.textContent = 'Feedback — mic paused. Use earphones or move the phones apart.';
-            return;
-        }
         const others = [...state.members].filter(([id]) => id !== state.myId);
         const waiting = others.filter(([id]) => !viaServer.has(id) && (state.peers.get(id) || { pc: {} }).pc.connectionState !== 'connected');
         roomStatus.classList.toggle('status-warn', waiting.length > 0);

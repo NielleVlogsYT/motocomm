@@ -75,6 +75,8 @@ function check(name, got, want) {
     (async () => {
       const p = await open({ plugged: true, iphone: true });
       check('iPhone: headset with its own name is chosen', await using(p), 'JBL Tune 230');
+      await sleep(4500);
+      check('iPhone: no false "no sound" warning', await p.isHidden('#micHint'), true);
     })(),
     (async () => {
       const p = await open({ plugged: false });
