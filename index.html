@@ -913,10 +913,54 @@
         for (const w of state.peers.values()) {
             if (w.audioEl && w.audioEl.paused) w.audioEl.play().catch(() => {});
         }
+        syncKeepAlive();
     }
 
+    // Phones stop pages in the background unless they play audio, and only a
+    // real <audio> element of 5 s or more counts as media: Web Audio (the
+    // fallback voice route) and a quiet standby don't. So while in a room, loop
+    // a 20 Hz hum that no phone or earphone makes audible. Not pure silence,
+    // because Chrome treats a silent tab as not playing.
+    const keepAlive = new Audio();
+    keepAlive.loop = true;
+    function humUrl() {
+        const rate = 8000, n = rate * 10;
+        const v = new DataView(new ArrayBuffer(44 + n * 2));
+        [0x52494646, 0, 0x57415645, 0x666d7420].forEach((x, i) => v.setUint32(i * 4, x)); // RIFF, WAVE, fmt
+        v.setUint32(4, 36 + n * 2, true); v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true); v.setUint16(22, 1, true); // PCM, mono
+        v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+        v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+        v.setUint32(36, 0x64617461); v.setUint32(40, n * 2, true); // data
+        for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, 60 * Math.sin(2 * Math.PI * 20 * i / rate), true);
+        return URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
+    }
+    let screenLock = null, lockPending = false;
+    function syncKeepAlive() {
+        if (!state.roomCode) {
+            keepAlive.pause();
+            if (screenLock) screenLock.release().catch(() => {});
+            screenLock = null;
+            return;
+        }
+        if (!keepAlive.src) keepAlive.src = humUrl();
+        if (keepAlive.paused) keepAlive.play().catch(() => {}); // blocked before the first tap: reviveAudio retries
+        // iPhones may cut the mic once locked, so at least don't let them lock by themselves.
+        if (!DUCK_SIDECHAIN && navigator.wakeLock && document.visibilityState === 'visible' && !lockPending && (!screenLock || screenLock.released)) {
+            lockPending = true;
+            navigator.wakeLock.request('screen').then((l) => {
+                if (state.roomCode) screenLock = l; else l.release();
+            }).catch(() => {}).finally(() => { lockPending = false; });
+        }
+    }
+
+    let hiddenAt = 0, frozen = false;
+    document.addEventListener('freeze', () => { frozen = true; });
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible') return;
+        if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); frozen = false; return; }
+        if (state.roomCode && hiddenAt) {
+            socket.emit('voice:log', `back after ${Math.round((Date.now() - hiddenAt) / 1000)} s in the background: page ${frozen ? 'was FROZEN' : 'kept running'}, keep-alive ${keepAlive.paused ? 'STOPPED' : 'playing'}, audio ${audioCtx ? audioCtx.state : 'off'}, mic ${!state.online ? 'off' : (micTrack() || {}).readyState !== 'live' ? 'ENDED' : micTrack().muted ? 'CUT by the phone' : 'live'}`);
+        }
         reviveAudio();
         if (socket.disconnected) socket.connect(); // reconnect now, not on the next backoff tick
     });
@@ -1745,6 +1789,7 @@
     // without unlocking the phone (glove-friendly).
     // ======================================================
     function updateMediaSession() {
+        syncKeepAlive();
         if (!('mediaSession' in navigator)) return;
         try {
             // Local music counts as ongoing media too: a standby rider with
@@ -1752,13 +1797,13 @@
             // screen off, or Android may freeze the tab and stop the music.
             const player = $('localAudioPlayer');
             const musicPlaying = !!(player && player.src && !player.paused);
-            if ((state.online && state.roomCode) || musicPlaying) {
-                const title = state.online && state.roomCode
+            if (state.roomCode || musicPlaying) {
+                const title = state.roomCode
                     ? `MotoComm — Room ${state.roomCode}`
                     : ($('trackNameDisplay').textContent || 'MotoComm — Music');
                 navigator.mediaSession.metadata = new MediaMetadata({
                     title,
-                    artist: state.online ? (state.muted ? 'Microphone muted' : 'Live intercom') : 'Local music',
+                    artist: state.online ? (state.muted ? 'Microphone muted' : 'Live intercom') : state.roomCode ? 'Standby, listening' : 'Local music',
                     album: `${state.members.size} rider${state.members.size === 1 ? '' : 's'} connected`,
                 });
                 navigator.mediaSession.playbackState = 'playing';
@@ -1770,6 +1815,12 @@
     if ('mediaSession' in navigator) {
         try { navigator.mediaSession.setActionHandler('mute', () => setMuted(true)); } catch { /* unsupported action */ }
         try { navigator.mediaSession.setActionHandler('unmute', () => setMuted(false)); } catch { /* unsupported action */ }
+        // The notification's or earphones' pause button would otherwise stop every voice too.
+        navigator.mediaSession.setActionHandler('pause', () => $('localAudioPlayer').pause());
+        navigator.mediaSession.setActionHandler('play', () => {
+            reviveAudio();
+            if ($('localAudioPlayer').src) $('localAudioPlayer').play().catch(() => {});
+        });
     }
 
     // Sliders stay in sync with mute state

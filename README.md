@@ -25,25 +25,24 @@ The web client is designed to be wrapped in a fullscreen Android WebView kiosk (
 
 ## 🔋 Keeping the ride alive with the screen off
 
-Riders can pocket the phone (screen off, gloves on) and stay in the intercom. Android Chrome keeps a live WebRTC tab running in the background, and MotoComm reinforces that:
+Riders can pocket the phone (screen off, gloves on) and stay in the intercom. Phones only keep a page running in the background while it plays audio, so MotoComm makes sure it always does:
 
-* **MediaSession notification** — while live, the app pins an Android notification (`MotoComm — Room XXXX`) with **mute/unmute buttons**, giving the browser an audio-focus reason to stay alive and you a way to mute without unlocking the phone.
+* **Keep-alive sound** — while you're in a room, live or on standby, the page loops a hum too low and quiet to hear.
+* **MediaSession notification** — while you're in a room, the app pins an Android notification (`MotoComm — Room XXXX`) with **mute/unmute buttons**, giving the browser an audio-focus reason to stay alive and you a way to mute without unlocking the phone.
 * **Seat rebind rejoin** — if the socket still drops (tunnel, aggressive battery saver), the server holds your seat for **2 minutes** and your client silently re-binds to it on reconnect. Nobody else hears a gap; peer connections survive.
 * **Wake-up recovery** — when the screen comes back on, the client resumes a suspended AudioContext, retries autoplay-blocked audio, and reconnects immediately instead of waiting out the backoff.
 
 To make it reliable on the **host phone (Termux)**:
 
 ```bash
-termux-wake-lock        # keep the CPU running with the screen off
-node server.js
+node server.js          # runs termux-wake-lock for you; Ctrl+C releases it
 ```
 
-1. Run `termux-wake-lock` **before** starting the server (the startup banner reminds you). Release later with `termux-wake-unlock`.
-2. Android **Settings → Apps → Termux → Battery → Unrestricted** — without this, Doze can still suspend the server.
-3. Keep the phone on the charger during the ride.
-4. Aggressive OEM battery managers (Samsung/Xiaomi "sleeping apps") may need Termux *and* Chrome exempted too.
+1. Android **Settings → Apps → Termux → Battery → Unrestricted** — without this, Doze can still suspend the server.
+2. Keep the phone on the charger during the ride.
+3. Aggressive OEM battery managers (Samsung/Xiaomi "sleeping apps") may need Termux *and* Chrome exempted too.
 
-> iOS Safari cannot keep WebRTC alive with the screen off in a browser — that needs the planned Android WebView kiosk wrapper (or an iPhone that stays awake on a mount).
+> **iPhone:** use a normal Safari tab, not a Home Screen icon, which [loses the mic in the background](https://bugs.webkit.org/show_bug.cgi?id=239602). MotoComm stops the iPhone from locking by itself while you're in a room. Whether the mic keeps working after you lock it yourself depends on the iOS version, so test it before a ride.
 
 ## 📂 Repository Structure
 

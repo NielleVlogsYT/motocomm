@@ -7,7 +7,7 @@
                     "start":  "node server.js",
                     "certs":  "node generate-certs.js",
                     "test":  "node test/smoke-rooms.js",
-                    "test:voice":  "node test/mic-choice.js && node test/voice-mesh.js",
+                    "test:voice":  "node test/keep-alive.js && node test/mic-choice.js && node test/voice-mesh.js",
                     "skills:add":  "node session-tracker.mjs add",
                     "skills:list":  "node session-tracker.mjs list",
                     "skills:save":  "node session-tracker.mjs save",

@@ -5,6 +5,7 @@ const path = require('path');
 const socketIo = require('socket.io');
 const os = require('os');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { startRelay } = require('./turn-relay');
 
 const app = express();
@@ -400,6 +401,18 @@ io.on('connection', (socket) => {
   });
 });
 
+// On Termux, stop Android from sleeping the server when the screen turns off.
+function keepPhoneAwake() {
+  if (!process.env.TERMUX_VERSION) return;
+  const run = (cmd) => spawn(cmd, { stdio: 'ignore', detached: true });
+  run('termux-wake-lock')
+    .on('error', () => console.log('5. Could not keep this phone awake. Run `termux-wake-lock` yourself.'))
+    .on('exit', (code) => { if (!code) console.log('5. This phone stays awake for the ride, also with the screen off.'); });
+  process.on('SIGINT', () => {
+    run('termux-wake-unlock').on('error', () => process.exit()).on('spawn', () => process.exit());
+  });
+}
+
 const PORT = process.env.PORT || 3000;
 const detectedIP = getLocalIPAddress();
 
@@ -415,7 +428,6 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`3. Open browsers on all devices and go EXACTLY to:`);
   console.log(`\n   👉  https://${detectedIP}:${PORT}  👈\n`);
   console.log(`4. First device taps CREATE ROOM, shares the 4-letter code.`);
-  console.log(`5. Hosting from Termux? Run \`termux-wake-lock\` first so the`);
-  console.log(`   server keeps running when this phone's screen turns off.`);
+  keepPhoneAwake();
   console.log(`===================================================`);
 });
