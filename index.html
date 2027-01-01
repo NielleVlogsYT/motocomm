@@ -840,6 +840,7 @@
         if (w) {
             state.peers.delete(oldId);
             state.peers.set(id, w);
+            w.id = id;
             if (w.audioEl) w.audioEl.dataset.peer = id;
             w.polite = state.myId > id; // ids changed — re-derive the negotiation role
         }
@@ -1272,6 +1273,7 @@
         if (state.peers.has(peerId)) return state.peers.get(peerId);
         const pc = new RTCPeerConnection({ iceServers });
         const w = {
+            id: peerId, // changes when that rider reconnects
             pc, polite: state.myId > peerId, makingOffer: false, ignoreOffer: false,
             pending: [], audioEl: null, tracksAdded: false,
             streamIds: null,     // {voice, music} stream ids from the sender's meta signal
@@ -1284,18 +1286,18 @@
 
         pc.onicecandidate = (e) => {
             if (!e.candidate) return;
-            logVoice(peerId, `my route: ${e.candidate.type} ${e.candidate.protocol} ${e.candidate.address}`);
-            sendSignal(peerId, 'candidate', e.candidate.toJSON());
+            sendSignal(w.id, 'candidate', e.candidate.toJSON());
         };
-        pc.onicecandidateerror = (e) => logVoice(peerId, `relay unreachable: ${e.errorCode} ${e.errorText}`);
         pc.onnegotiationneeded = async () => {
             try {
                 w.makingOffer = true;
-                const offer = await pc.createOffer();
-                await pc.setLocalDescription(offer);
-                sendDescription(peerId, pc);
+                // No argument: the browser picks offer or answer itself, so two
+                // riders calling at the same instant can't cross their answers.
+                await pc.setLocalDescription();
+                if (state.peers.get(w.id) !== w) return; // replaced meanwhile
+                sendDescription(w.id, pc);
             } catch (err) {
-                logVoice(peerId, `setup failed: ${err.message}`);
+                logVoice(w.id, `setup failed: ${err.message}`);
             } finally {
                 w.makingOffer = false;
             }
@@ -1304,11 +1306,13 @@
             const stream = e.streams[0];
             const kind = classifyRemoteStream(w, stream);
             if (!kind) { w.unclassified.push(stream); return; }
-            attachRemoteStream(w, peerId, kind, stream);
+            attachRemoteStream(w, w.id, kind, stream);
         };
         pc.onconnectionstatechange = () => {
             renderVoiceStatus();
-            logVoice(peerId, pc.connectionState);
+            logVoice(w.id, pc.connectionState);
+            // Chrome forgets the details once a link has failed, so look while it still tries.
+            if (pc.connectionState === 'connecting') setTimeout(() => { if (pc.connectionState === 'connecting') logRoutes(w.id, pc); }, 7000);
             if (pc.connectionState === 'connected' && w.unclassified.length) {
                 // The meta signal is normally here by now; if it never arrived,
                 // fall back to add order (mic first, music second).
@@ -1317,13 +1321,13 @@
                 }
                 for (const stream of w.unclassified.splice(0)) {
                     const kind = classifyRemoteStream(w, stream);
-                    if (kind) attachRemoteStream(w, peerId, kind, stream);
+                    if (kind) attachRemoteStream(w, w.id, kind, stream);
                 }
             }
             if (pc.connectionState === 'failed') {
-                closePeer(peerId, false);
-                const w2 = getPeer(peerId);
-                if (state.online && micDestNode) attachLocalTracks(w2, peerId); // re-attach our audio on the fresh connection
+                closePeer(w.id, false);
+                const w2 = getPeer(w.id);
+                if (state.online && micDestNode) attachLocalTracks(w2, w.id); // re-attach our audio on the fresh connection
             }
         };
 
@@ -1349,6 +1353,22 @@
         socket.emit('voice:log', `-> ${other}: ${text}`);
     }
 
+    // Why is it stuck? One line per kind of route: packets sent and answered.
+    async function logRoutes(peerId, pc) {
+        const stats = await pc.getStats().catch(() => new Map());
+        const routes = {};
+        stats.forEach((s) => {
+            if (s.type !== 'candidate-pair') return;
+            const kind = (id) => (stats.get(id) || {}).candidateType || '?';
+            const r = routes[`${kind(s.localCandidateId)}>${kind(s.remoteCandidateId)}`] ||= { pairs: 0, sent: 0, answered: 0, asked: 0 };
+            r.pairs++; r.sent += s.requestsSent || 0; r.answered += s.responsesReceived || 0; r.asked += s.requestsReceived || 0;
+        });
+        for (const [name, r] of Object.entries(routes)) {
+            logVoice(peerId, `${name}: ${r.pairs} pairs, sent ${r.sent}, answered ${r.answered}, got asked ${r.asked}`);
+        }
+        logVoice(peerId, `browser: ${navigator.userAgent}`);
+    }
+
     function closePeer(peerId, emitBye) {
         const w = state.peers.get(peerId);
         if (!w) return;
@@ -1371,20 +1391,26 @@
                 if (state.online && micDestNode && state.members.has(from)) attachLocalTracks(getPeer(from), from);
                 return;
             }
-            const w = getPeer(from);
+            let w = getPeer(from);
             if (kind === 'description') {
                 const offerCollision = payload.type === 'offer' && (w.makingOffer || w.pc.signalingState !== 'stable');
                 w.ignoreOffer = !w.polite && offerCollision;
                 if (w.ignoreOffer) return;
-                if (offerCollision) await w.pc.setLocalDescription({ type: 'rollback' });
-                await w.pc.setRemoteDescription(payload);
+                // We called each other at once and I yield. Chrome can leave a brand-new
+                // connection dead after a rollback, so answer on a fresh one instead.
+                if (offerCollision && w.pc.connectionState === 'new') {
+                    const { streamIds } = w;
+                    closePeer(from, false);
+                    w = getPeer(from);
+                    w.streamIds = streamIds;
+                }
+                await w.pc.setRemoteDescription(payload); // rolls back my own offer if they collided
                 for (const c of w.pending.splice(0)) await w.pc.addIceCandidate(c).catch(() => {});
                 if (payload.type === 'offer') {
                     // Standby riders answer too (recvonly) so offers never dangle;
                     // live riders attach their mic/music before answering.
                     if (state.online && !w.tracksAdded && micDestNode) attachLocalTracks(w, from);
-                    const answer = await w.pc.createAnswer();
-                    await w.pc.setLocalDescription(answer);
+                    await w.pc.setLocalDescription();
                     sendDescription(from, w.pc);
                 }
             } else if (kind === 'candidate') {

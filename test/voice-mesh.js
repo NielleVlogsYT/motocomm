@@ -66,6 +66,9 @@ const SCENARIOS = [
   ['B taps GO LIVE while dropped', async (a, b) => {
     await goLive(a); await sleep(1500); await dropSocket(b); await sleep(300); await goLive(b); await sleep(1000); await resumeSocket(b);
   }, true, true],
+  ['A drops and resumes, then B goes live from standby', async (a, b) => {
+    await goLive(a); await sleep(1500); await dropSocket(a); await sleep(500); await resumeSocket(a); await sleep(700); await goLive(b);
+  }, true, true],
   ['both drop and resume', async (a, b) => {
     await bothLive(a, b); await dropSocket(a); await dropSocket(b); await sleep(800); await resumeSocket(a); await sleep(400); await resumeSocket(b);
   }, true, true],

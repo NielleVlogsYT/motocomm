@@ -5,7 +5,7 @@ const path = require('path');
 const socketIo = require('socket.io');
 const os = require('os');
 const crypto = require('crypto');
-const Turn = require('node-turn');
+const { startRelay } = require('./turn-relay');
 
 const app = express();
 
@@ -127,40 +127,14 @@ app.get('/', (req, res) => {
 // IS the hotspot may hide that address from its browser; some hotspots block
 // guest-to-guest traffic). Every rider can reach this server, so it relays the
 // encrypted audio when no direct path works.
-const relays = new Map(); // server IP a rider connected to -> Turn
+const relays = new Map(); // server IP a rider connected to -> ICE server entry
 const relayPassword = crypto.randomBytes(16).toString('hex');
 
 function iceServersFor(ip) {
-  const port = server.address().port; // UDP, same number as the HTTPS port
-  if (!relays.has(ip)) {
-    const turn = new Turn({
-      listeningIps: [ip],
-      listeningPort: port,
-      authMech: 'long-term',
-      realm: 'motocomm',
-      credentials: { rider: relayPassword },
-    });
-    // node-turn 0.0.6 reads these two on every renewal but never sets them,
-    // which would cut a relayed call after a few minutes.
-    turn.defaultLifetime = 600;
-    turn.maxAllocateTimeout = 3600;
-    turn.start();
-    relays.set(ip, turn);
-  }
-  return [{ urls: `turn:${ip}:${port}?transport=udp`, username: 'rider', credential: relayPassword }];
+  // UDP, same number as the HTTPS port
+  if (!relays.has(ip)) relays.set(ip, startRelay({ ip, port: server.address().port, password: relayPassword }));
+  return [relays.get(ip)];
 }
-
-// node-turn forgets ended calls without closing their UDP sockets.
-const relayCalls = new Set();
-setInterval(() => {
-  const active = new Set([...relays.values()].flatMap((t) => Object.values(t.allocations)));
-  for (const a of active) relayCalls.add(a);
-  for (const a of relayCalls) {
-    if (active.has(a)) continue;
-    a.sockets.forEach((s) => s.close());
-    relayCalls.delete(a);
-  }
-}, 1000).unref();
 
 // ---------- Signaling (room-scoped) ----------
 io.on('connection', (socket) => {

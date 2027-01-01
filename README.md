@@ -50,6 +50,7 @@ node server.js
 ```
 ├── index.html           # Lobby + room UI, WebRTC mesh, music, speedometer
 ├── server.js            # Room-tracked signaling relay (Termux/PC backend)
+├── turn-relay.js        # Voice relay (TURN) for phones with no direct path
 ├── generate-certs.js    # Self-signed SSL certificate generator (pure JS)
 ├── public/css/          # Single stylesheet (offline)
 ├── public/js/           # Vendored QR encoder (qrcode.js, MIT — no npm dep)
