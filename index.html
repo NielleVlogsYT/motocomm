@@ -269,11 +269,13 @@
     // never fight over the same seat (each gets its own).
     // ======================================================
     const SESSION_KEY = 'motocomm.session';
+    let resumeLive = false; // was live before this page was reloaded
     function saveSession() {
         try {
             if (state.roomCode && state.rejoinToken) {
                 sessionStorage.setItem(SESSION_KEY, JSON.stringify({
                     code: state.roomCode, token: state.rejoinToken, name: state.myName,
+                    live: state.online || resumeLive, muted: state.muted,
                 }));
             } else {
                 sessionStorage.removeItem(SESSION_KEY);
@@ -306,6 +308,9 @@
         state.roomCode = String(savedSession.code);
         state.rejoinToken = String(savedSession.token);
         state.myName = String(savedSession.name || 'Rider');
+        // Phones may unload a page in the background: come back as we were.
+        resumeLive = !!savedSession.live;
+        state.muted = !!savedSession.muted;
     }
 
     const $ = (id) => document.getElementById(id);
@@ -363,7 +368,7 @@
     // Speech ramps EVERY music gain (mine + each rider's) down to the
     // ducked level; ~1.5 s of silence ramps it back up. Voice is never
     // touched. iOS Safari cannot analyse REMOTE streams reliably, so on
-    // iOS it falls back to presence mode: duck while any rider is live.
+    // iOS their level comes from the connection's own stats instead.
     // ======================================================
     const DUCK_KEY = 'motocomm.ducking';
     const DUCK_HOLD_MS = 1500;    // keep music low this long after the last speech
@@ -385,9 +390,9 @@
     }
     const duck = loadDuckSettings();
     // iPhones/iPads: Web Audio from remote streams is historically silent, so
-    // analysers would never fire — duck on presence (any live rider) instead.
-    const DUCK_SIDECHAIN = !/iPad|iPhone|iPod/.test(navigator.userAgent)
-        && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    // analysers would never fire on them.
+    const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
     // Riders I can't link up with directly or through the relay: they get my
     // audio over the page's own connection instead (see FALLBACK VOICE ROUTE).
@@ -408,7 +413,7 @@
         gainNode.gain.setTargetAtTime(base * duckFactor(), t, DUCK_RAMP_S);
     }
     function applyDuckToGains() {
-        rampMusicGain(musicGainNode, parseFloat($('musicVolume').value));
+        rampMusicGain(myMusicGainNode, 1);
         for (const [id, w] of state.peers) {
             if (w.musicGain) rampMusicGain(w.musicGain, peerMusicLevel((state.members.get(id) || {}).name));
         }
@@ -430,21 +435,17 @@
         for (let i = 0; i < duckCtl.buf.length; i++) sum += duckCtl.buf[i] * duckCtl.buf[i];
         return Math.sqrt(sum / duckCtl.buf.length);
     }
+    function voiceLevel(w) {
+        const track = w.audioEl && w.audioEl.srcObject && w.audioEl.srcObject.getAudioTracks()[0];
+        const receiver = track && w.pc.getReceivers().find((r) => r.track === track);
+        const source = receiver && receiver.getSynchronizationSources()[0];
+        return (source && source.audioLevel) || 0;
+    }
     function pollDucking() {
         if (!duck.enabled || !audioCtx) return;
-        let speaking = false;
-        if (DUCK_SIDECHAIN) {
-            if (analyserRms(duckCtl.micAnalyser) > DUCK_THRESHOLD) speaking = true;
-            if (!speaking) {
-                for (const w of state.peers.values()) {
-                    if (w.voiceAnalyser && analyserRms(w.voiceAnalyser) > DUCK_THRESHOLD) { speaking = true; break; }
-                }
-                for (const p of pcmPlayers.values()) if (p.voice && analyserRms(p.voice.analyser) > DUCK_THRESHOLD) speaking = true;
-            }
-        } else {
-            // presence mode: any live rider (me included) means a conversation
-            for (const m of state.members.values()) if (m.online) { speaking = true; break; }
-        }
+        const speaking = analyserRms(duckCtl.micAnalyser) > DUCK_THRESHOLD
+            || [...state.peers.values()].some((w) => (w.voiceAnalyser ? analyserRms(w.voiceAnalyser) : voiceLevel(w)) > DUCK_THRESHOLD)
+            || [...pcmPlayers.values()].some((p) => p.voice && analyserRms(p.voice.analyser) > DUCK_THRESHOLD);
         if (speaking) duckCtl.lastVoiceTs = performance.now();
         const shouldDuck = performance.now() - duckCtl.lastVoiceTs < DUCK_HOLD_MS;
         if (shouldDuck !== duckCtl.ducked) {
@@ -946,7 +947,7 @@
         if (!keepAlive.src) keepAlive.src = humUrl();
         if (keepAlive.paused) keepAlive.play().catch(() => {}); // blocked before the first tap: reviveAudio retries
         // iPhones may cut the mic once locked, so at least don't let them lock by themselves.
-        if (!DUCK_SIDECHAIN && navigator.wakeLock && document.visibilityState === 'visible' && !lockPending && (!screenLock || screenLock.released)) {
+        if (IS_IOS && navigator.wakeLock && document.visibilityState === 'visible' && !lockPending && (!screenLock || screenLock.released)) {
             lockPending = true;
             navigator.wakeLock.request('screen').then((l) => {
                 if (state.roomCode) screenLock = l; else l.release();
@@ -962,8 +963,30 @@
             socket.emit('voice:log', `back after ${Math.round((Date.now() - hiddenAt) / 1000)} s in the background: page ${frozen ? 'was FROZEN' : 'kept running'}, keep-alive ${keepAlive.paused ? 'STOPPED' : 'playing'}, audio ${audioCtx ? audioCtx.state : 'off'}, mic ${!state.online ? 'off' : (micTrack() || {}).readyState !== 'live' ? 'ENDED' : micTrack().muted ? 'CUT by the phone' : 'live'}`);
         }
         reviveAudio();
-        if (socket.disconnected) socket.connect(); // reconnect now, not on the next backoff tick
+        checkLink();
     });
+    window.addEventListener('online', checkLink);
+    setInterval(checkLink, 10000);
+
+    // A phone that paused the page or changed network can leave a dead
+    // connection that still looks open for over a minute. Ask, and reconnect
+    // at once if no answer comes.
+    let linkCheck = false;
+    function checkLink() {
+        if (socket.disconnected) { socket.connect(); return; } // now, not on the next backoff tick
+        if (linkCheck || !state.roomCode) return;
+        linkCheck = true;
+        socket.timeout(4000).emit('link:check', (err) => {
+            linkCheck = false;
+            if (!err || socket.disconnected) return;
+            // The browser may reuse a dead connection for the first request; a WebSocket is always new.
+            if (socket.io.engine.transport.name === 'websocket') {
+                Object.assign(socket.io.opts, { transports: ['websocket', 'polling'], tryAllTransports: true });
+            }
+            socket.disconnect().connect();
+            socket.emit('voice:log', 'connection was dead, reconnected');
+        });
+    }
     // Page Lifecycle: fired when Android Chrome unfreezes the page.
     document.addEventListener('resume', reviveAudio);
 
@@ -981,6 +1004,16 @@
         announce('Connection lost — trying to reconnect.');
     });
 
+    // A reloaded page may only use audio after a tap; any tap then finishes this.
+    function goLiveAgain() {
+        voiceBtn.click();
+        setTimeout(() => {
+            if (state.online || !audioCtx || audioCtx.state === 'running') return;
+            roomStatus.textContent = 'Tap the screen to go live again';
+            roomStatus.classList.add('status-warn');
+        }, 500);
+    }
+
     socket.on('connect', () => {
         if (!state.roomCode || !state.rejoinToken) return; // first connect / lobby
         socket.emit('room:rejoin', { code: state.roomCode, token: state.rejoinToken, name: state.myName }, (res) => {
@@ -994,6 +1027,7 @@
             showConnBanner('');
             reviveAudio();
             updateVoiceButton();
+            if (resumeLive) { resumeLive = false; setMuted(state.muted); if (!state.online) goLiveAgain(); }
             announce('Connection restored — you are back in the room.');
         });
     });
@@ -1178,7 +1212,7 @@
     // Receive side: each peer's music is mixed through a per-peer gain
     // node driven by the slider next to their name in the Riders card.
     // ======================================================
-    let audioCtx, micGainNode, musicGainNode, micDestNode, musicDestNode, micSource;
+    let audioCtx, micGainNode, musicGainNode, myMusicGainNode, micDestNode, musicDestNode, micSource;
 
     function ensureAudioContext() {
         if (!audioCtx) {
@@ -1206,11 +1240,15 @@
             micGainNode.connect(micDestNode);
 
             musicGainNode = ctx.createGain();
-            musicGainNode.gain.value = $('musicVolume').value * duckFactor();
+            musicGainNode.gain.value = $('musicVolume').value;
             const musicSourceNode = ctx.createMediaElementSource($('localAudioPlayer'));
             musicSourceNode.connect(musicGainNode);
             musicGainNode.connect(musicDestNode);   // to the room, as its own track
-            musicGainNode.connect(ctx.destination); // to my own headphones
+            // Only my own copy ducks here: the others duck theirs, and doing both made it nearly silent.
+            myMusicGainNode = ctx.createGain();
+            myMusicGainNode.gain.value = duckFactor();
+            musicGainNode.connect(myMusicGainNode);
+            myMusicGainNode.connect(ctx.destination); // to my own headphones
 
             // Ducking tap: POST-gain, so a muted mic reads silence and can
             // never duck the music while you're not talking to the room.
@@ -1239,7 +1277,7 @@
 
     function isHeadset(label) {
         // iPhones list headsets by their own name, next to "iPhone Microphone".
-        if (!DUCK_SIDECHAIN) return !!label && !/iphone|ipad/i.test(label);
+        if (IS_IOS) return !!label && !/iphone|ipad/i.test(label);
         return /bluetooth|airpods|buds|hands-?free/i.test(label);
     }
 
@@ -1383,7 +1421,7 @@
         if (!pcmPlayers.has(id)) pcmPlayers.set(id, {});
         const players = pcmPlayers.get(id);
         if (!players[kind]) {
-            const node = new AudioWorkletNode(audioCtx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: { limit: kind === 'voice' ? 0.5 : 1 } });
+            const node = new AudioWorkletNode(audioCtx, 'pcm-player', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: kind === 'voice' ? { limit: 0.5, buffer: 0.12, most: 0.6 } : { limit: 1, buffer: 0.4, most: 1.2 } });
             const gain = audioCtx.createGain();
             if (kind === 'music') gain.gain.value = peerMusicLevel((state.members.get(id) || {}).name) * duckFactor();
             const analyser = audioCtx.createAnalyser();
@@ -1489,7 +1527,7 @@
             }
             // Ducking tap on their voice (analysis only — the <audio> element
             // stays the playback path). Re-tapped if the stream is rebuilt.
-            if (DUCK_SIDECHAIN) {
+            if (!IS_IOS) {
                 const ctx = ensureAudioContext();
                 if (!w.voiceAnalyser) {
                     w.voiceAnalyser = ctx.createAnalyser();
@@ -1715,6 +1753,7 @@
             roomStatus.textContent = 'Standby — go live when ready';
         }
         updateMediaSession();
+        saveSession();
     }
 
     // Only claim riders can hear me once their audio link is really up.
@@ -1829,7 +1868,7 @@
         $('micGainVal').textContent = Math.round(e.target.value * 100) + '%';
     });
     $('musicVolume').addEventListener('input', (e) => {
-        if (musicGainNode) rampMusicGain(musicGainNode, parseFloat(e.target.value));
+        if (musicGainNode) musicGainNode.gain.setTargetAtTime(parseFloat(e.target.value), audioCtx.currentTime, DUCK_RAMP_S);
         $('musicVolVal').textContent = Math.round(e.target.value * 100) + '%';
     });
 

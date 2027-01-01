@@ -293,6 +293,8 @@ io.on('connection', (socket) => {
   });
 
   // A rider's voice connection steps, so problems on a phone show up here.
+  socket.on('link:check', (cb) => { if (typeof cb === 'function') cb(); });
+
   socket.on('voice:log', (text) => {
     const room = rooms.get(socket.data.roomCode);
     const m = room && room.members.get(socket.id);
