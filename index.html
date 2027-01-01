@@ -810,6 +810,28 @@
         for (const [peerId, w] of state.peers) w.polite = state.myId > peerId;
     }
 
+    // Back after a dropped socket or a refresh. Signals sent meanwhile are lost,
+    // so only connections that are really up survive; the rest start over.
+    function resyncPeers(resumed) {
+        for (const [id, w] of [...state.peers]) {
+            // Not 'stable' = my last offer was lost (e.g. GO LIVE tapped while offline).
+            const up = w.pc.connectionState === 'connected' && w.pc.signalingState === 'stable';
+            if (!up || !state.members.has(id)) closePeer(id, false);
+        }
+        for (const id of state.members.keys()) {
+            if (id === state.myId || state.peers.has(id)) continue;
+            // On a held seat the other rider may still keep a dead connection to
+            // me: 'bye' makes them drop it, and call me back if they are live.
+            if (resumed) sendSignal(id, 'bye', null);
+            if (state.online && micDestNode) attachLocalTracks(getPeer(id), id);
+        }
+        // The seat may carry an outdated live flag (a refreshed page is on standby).
+        socket.emit('voice:state', { online: state.online });
+        const me = state.members.get(state.myId);
+        if (me) me.online = state.online;
+        renderRoom();
+    }
+
     socket.on('room:member-rejoined', ({ oldId, id, name, online }) => {
         const m = state.members.get(oldId);
         state.members.delete(oldId);
@@ -893,39 +915,12 @@
         if (!state.roomCode || !state.rejoinToken) return; // first connect / lobby
         socket.emit('room:rejoin', { code: state.roomCode, token: state.rejoinToken, name: state.myName }, (res) => {
             if (!res.ok) { teardown(res.reason || 'Lost the room.'); return; }
-            if (res.resumed && state.peers.size > 0) {
-                // Seat was still held AND this page still owns its peer
-                // connections (screen-off wake): ids refresh, peers and mic
-                // graph stay.
-                enterRoom(res, true);
-                refreshPoliteness(); // my id changed — re-derive every peer's negotiation role
-            } else {
-                // Either the seat expired, or this page was freshly loaded
-                // (refresh restore): no live peer connections exist here, so
-                // the mesh rebuilds from zero. After a refresh we stay on
-                // standby on purpose — browsers want a gesture before mic and
-                // audio, so GO LIVE is the one tap that re-arms voice.
-                for (const id of [...state.peers.keys()]) closePeer(id, false);
-                enterRoom(res, true);
-                if (state.online && micDestNode) {
-                    for (const id of state.members.keys()) {
-                        if (id === state.myId) continue;
-                        const w = getPeer(id);
-                        if (!w.tracksAdded) attachLocalTracks(w, id);
-                    }
-                    socket.emit('voice:state', { online: true });
-                } else if (res.resumed) {
-                    // Fresh page on a held seat (refresh restore): the
-                    // rebound entry still carries the pre-refresh 'live'
-                    // flag, but this page has no microphone yet. Correct
-                    // presence so other riders don't watch a Live badge that
-                    // broadcasts silence.
-                    socket.emit('voice:state', { online: false });
-                    const me = state.members.get(state.myId);
-                    if (me) me.online = false;
-                    renderRoom();
-                }
-            }
+            // Seat expired: the others already closed their side and now see a
+            // new rider, so the old peer connections are useless.
+            if (!res.resumed) for (const id of [...state.peers.keys()]) closePeer(id, false);
+            enterRoom(res, true);
+            refreshPoliteness(); // my id changed — re-derive every peer's negotiation role
+            resyncPeers(res.resumed);
             showConnBanner('');
             reviveAudio();
             updateVoiceButton();
@@ -1347,7 +1342,13 @@
 
     socket.on('voice:signal', async ({ from, kind, payload }) => {
         try {
-            if (kind === 'bye') { closePeer(from, false); return; }
+            if (kind === 'bye') {
+                closePeer(from, false);
+                // They went standby or lost their side. If I'm live, call them
+                // back so they keep hearing me.
+                if (state.online && micDestNode && state.members.has(from)) attachLocalTracks(getPeer(from), from);
+                return;
+            }
             const w = getPeer(from);
             if (kind === 'description') {
                 const offerCollision = payload.type === 'offer' && (w.makingOffer || w.pc.signalingState !== 'stable');

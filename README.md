@@ -115,4 +115,5 @@ npm start         # prints the exact https://<hotspot-ip>:3000 URL
 
 ```bash
 npm test          # 34 smoke tests: rooms, relay, host powers, promotion, teardown, screen-off rejoin
+npm run test:voice  # real audio between two Chromium pages (PC only; setup in test/voice-mesh.js)
 ```
