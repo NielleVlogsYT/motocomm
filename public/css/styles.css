@@ -466,6 +466,7 @@ select {
 .slider-row { display: flex; flex-direction: column; gap: 2px; }
 .slider-row label { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .slider-row output { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#micSelect { display: block; }
 input[type="range"] {
     width: 100%; height: var(--tap); margin: 0; -webkit-appearance: none; appearance: none;
     background: transparent; cursor: pointer;

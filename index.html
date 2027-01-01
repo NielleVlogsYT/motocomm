@@ -113,6 +113,11 @@
                             <i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic
                         </button>
                     </div>
+                    <div class="slider-row" id="micRow" hidden>
+                        <label for="micSelect">Microphone</label>
+                        <select id="micSelect" aria-describedby="micHint"></select>
+                        <p id="micHint" class="status-line status-warn" role="status" hidden></p>
+                    </div>
                     <div class="slider-row">
                         <label for="micGain">Microphone level <output id="micGainVal" for="micGain">100%</output></label>
                         <input type="range" id="micGain" min="0" max="2" step="0.1" value="1" aria-label="Microphone level">
@@ -778,11 +783,7 @@
         syncRoomUrl(null);
         // Release the microphone — leaving a room should turn the OS mic
         // indicator off. It is re-acquired on the next GO LIVE.
-        if (micSource) {
-            try { micSource.mediaStream.getTracks().forEach((t) => t.stop()); } catch { /* already stopped */ }
-            try { micSource.disconnect(); } catch { /* already gone */ }
-            micSource = null;
-        }
+        closeMic();
         // Sync the mute state into the graph: a rider who leaves while muted
         // must not come back live with a silenced mic but an "unmuted" UI.
         if (micGainNode) micGainNode.gain.value = $('micGain').value;
@@ -949,7 +950,8 @@
     // revived the same way.
     // ======================================================
     function reviveAudio() {
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); // iOS also says 'interrupted'
+        checkMic();
         for (const w of state.peers.values()) {
             if (w.audioEl && w.audioEl.paused) w.audioEl.play().catch(() => {});
         }
@@ -1184,7 +1186,7 @@
             // our receiver while the UI still shows "Live — unmuted", so
             // auto-resume whenever the browser lets us.
             audioCtx.onstatechange = () => {
-                if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+                if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
             };
         }
         return audioCtx;
@@ -1192,7 +1194,7 @@
 
     async function ensureAudioGraph() {
         const ctx = ensureAudioContext();
-        if (ctx.state === 'suspended') await ctx.resume();
+        if (ctx.state !== 'running') await ctx.resume();
         if (!micDestNode) {
             micDestNode = ctx.createMediaStreamDestination();
             musicDestNode = ctx.createMediaStreamDestination();
@@ -1223,14 +1225,129 @@
             }
         }
         if (!micSource) {
-            const localStream = await navigator.mediaDevices.getUserMedia({
-                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            });
-            micSource = ctx.createMediaStreamSource(localStream);
-            micSource.connect(micGainNode);
+            await openMic();
         }
         startPcmSender();
     }
+
+    // ======================================================
+    // MICROPHONE CHOICE
+    // Browsers don't reliably switch to a Bluetooth headset, and the mic can
+    // simply end when one connects or runs out of battery. So: prefer the
+    // headset, let the rider choose, and reopen the mic when devices change.
+    // ======================================================
+    const MIC_KEY = 'motocomm.mic'; // label of the rider's own choice; ids change between visits
+    const mic = { opening: null, broken: null, timer: null };
+    let micChoice = '';
+    try { micChoice = localStorage.getItem(MIC_KEY) || ''; } catch { /* private mode: session-only */ }
+
+    function isHeadset(label) {
+        // iPhones list headsets by their own name, next to "iPhone Microphone".
+        if (!DUCK_SIDECHAIN) return !!label && !/iphone|ipad/i.test(label);
+        return /bluetooth|airpods|buds|hands-?free/i.test(label);
+    }
+
+    async function listMics() {
+        const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label);
+        if (!mics.some((d) => d.deviceId === mic.broken)) mic.broken = null; // unplugged: give it a new chance later
+        const usable = mics.filter((d) => d.deviceId !== mic.broken);
+        const want = usable.find((d) => d.label === micChoice) || (!micChoice && usable.find((d) => isHeadset(d.label)));
+        return { mics, want };
+    }
+
+    function micTrack() { return micSource ? micSource.mediaStream.getAudioTracks()[0] : null; }
+
+    function closeMic() {
+        clearTimeout(mic.timer);
+        if (!micSource) return;
+        micSource.mediaStream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+        micSource.disconnect();
+        micSource = null;
+    }
+
+    function openMic() {
+        mic.opening ||= openMicNow().finally(() => { mic.opening = null; });
+        return mic.opening;
+    }
+
+    async function openMicNow() {
+        const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        const ask = (extra) => navigator.mediaDevices.getUserMedia({ audio: { ...audio, ...extra } });
+        closeMic();
+        let stream = await ask(); // device names are hidden until the first permission
+        const { mics, want } = await listMics();
+        if (want && want.deviceId !== stream.getAudioTracks()[0].getSettings().deviceId) {
+            stream.getTracks().forEach((t) => t.stop());
+            try {
+                stream = await ask({ deviceId: { exact: want.deviceId } });
+            } catch (err) {
+                mic.broken = want.deviceId;
+                socket.emit('voice:log', `mic "${want.label}" failed: ${err.message}`);
+                stream = await ask();
+            }
+        }
+        if (!state.roomCode) { stream.getTracks().forEach((t) => t.stop()); return; } // left meanwhile
+        const track = stream.getAudioTracks()[0];
+        track.onended = () => checkMic();
+        micSource = audioCtx.createMediaStreamSource(stream);
+        micSource.connect(micGainNode);
+        if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); // a headset switch can pause it
+        renderMics(mics, track);
+        // A headset that is connected but has no working mic delivers pure silence.
+        mic.timer = setTimeout(() => {
+            if (!state.online || state.muted || howl.until || !+$('micGain').value) return;
+            const silent = analyserRms(howl.analyser) === 0;
+            socket.emit('voice:log', `mic "${track.label}", ${silent ? 'SILENT' : 'ok'}, ${audioCtx.sampleRate} Hz, can use: ${mics.map((d) => d.label).join(' / ')}`);
+            if (silent) showMicHint('No sound from this microphone. Try another one.');
+        }, 4000);
+    }
+
+    // Reopen the mic if it ended, or if a better one appeared.
+    async function checkMic() {
+        if (!state.online || !micSource || mic.opening) return;
+        try {
+            const { mics, want } = await listMics();
+            const track = micTrack();
+            if (!track || mic.opening) return;
+            const current = track.getSettings().deviceId;
+            const gone = track.readyState === 'ended';
+            if (gone || (want && want.deviceId !== current)) await openMic();
+            else renderMics(mics, track);
+        } catch (err) {
+            showMicHint('Microphone lost. Tap GO STANDBY, then GO LIVE.');
+            socket.emit('voice:log', `mic lost: ${err.message}`);
+        }
+    }
+    let micCheckTimer = null;
+    if (navigator.mediaDevices) {
+        navigator.mediaDevices.addEventListener('devicechange', () => {
+            clearTimeout(micCheckTimer);
+            micCheckTimer = setTimeout(checkMic, 800); // a headset appears in several steps
+        });
+    }
+
+    function showMicHint(text) {
+        $('micHint').textContent = text;
+        $('micHint').hidden = !text;
+    }
+
+    function renderMics(mics, track) {
+        showMicHint('');
+        $('micRow').hidden = false;
+        $('micSelect').replaceChildren(
+            new Option(`Automatic (${track.label || 'phone'})`, ''),
+            ...mics.map((d) => new Option(d.label, d.label)),
+        );
+        $('micSelect').value = mics.some((d) => d.label === micChoice) ? micChoice : '';
+    }
+
+    $('micSelect').addEventListener('change', async (e) => {
+        micChoice = e.target.value;
+        try { localStorage.setItem(MIC_KEY, micChoice); } catch { /* private mode: session-only */ }
+        mic.broken = null;
+        if (!micSource) return; // used on the next GO LIVE
+        try { await openMic(); } catch (err) { showMicHint(`Could not open that microphone: ${err.message}`); }
+    });
 
     // ======================================================
     // FALLBACK VOICE ROUTE
@@ -1847,7 +1964,7 @@
     });
 
     $('playPauseBtn').addEventListener('click', () => {
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        if (audioCtx && audioCtx.state !== 'running') audioCtx.resume();
         localAudioPlayer.paused ? localAudioPlayer.play().catch(() => {}) : localAudioPlayer.pause();
     });
 
