@@ -726,7 +726,7 @@
         $('backBtn').hidden = home;
         $('hero').hidden = !(home || (view === 'lobby' && !accounts));
         $('profileBtn').hidden = !accounts || !Account.me || view === 'profile';
-        if ($('hero').hidden || calm.matches) heroVideo.pause();
+        if (state.roomCode || $('hero').hidden || calm.matches) heroVideo.pause();
         else {
             if (!heroVideo.src) heroVideo.src = '/media/night-ride.mp4';
             heroVideo.play().catch(() => {}); // battery saver: the picture stays

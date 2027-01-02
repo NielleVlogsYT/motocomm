@@ -1,6 +1,8 @@
 import java.net.URI
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 
 plugins {
@@ -112,9 +114,9 @@ abstract class PackServer : DefaultTask() {
         }
         exec.exec { workingDir(dir); commandLine(if (File.separatorChar == '\\') "npm.cmd" else "npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund") }
         val target = out.get().asFile.apply { mkdirs() }
-        java.util.zip.ZipOutputStream(target.resolve("host.zip").outputStream().buffered()).use { zip ->
+        ZipOutputStream(target.resolve("host.zip").outputStream().buffered()).use { zip ->
             dir.walk().filter { it.isFile && it.extension !in listOf("map", "ts", "md") }.sorted().forEach {
-                zip.putNextEntry(java.util.zip.ZipEntry(it.relativeTo(dir).invariantSeparatorsPath))
+                zip.putNextEntry(ZipEntry(it.relativeTo(dir).invariantSeparatorsPath))
                 it.inputStream().use { from -> from.copyTo(zip) }
             }
         }
