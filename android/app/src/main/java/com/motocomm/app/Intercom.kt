@@ -163,9 +163,7 @@ class Intercom(private val app: Context) {
             if (fallback && i % channels == 0) voiceChunks.add(x, rate)
         }
         if (sqrt(sum / (bytes / 2)) > SPEECH_LEVEL) lastVoiceAt = now()
-        if (now() / 1000 != micLog) { micLog = now() / 1000; android.util.Log.i("motocomm", "mic gain $gain beeps $testBeeps sum $sum bytes $bytes rate $rate fallback $fallback") } // TEMPORARY
     }
-    private var micLog = 0L // TEMPORARY
 
     /** An emulator's microphone is silent, so the device test speaks in beeps instead. */
     @Volatile var testBeeps = false

@@ -47,9 +47,8 @@ const blockCalls = () => {
 // What the web rider has received from the phone so far.
 const received = (p) => p.evaluate(async () => {
   const got = { packets: 0, energy: 0, voice: window.heard.voice, music: window.heard.music };
-  for (const w of state.peers.values()) got.debug = [w.streamIds, w.unclassified.length, w.audioEl && [w.audioEl.paused, w.audioEl.currentTime, w.audioEl.srcObject?.id], w.pc.getReceivers().map((r) => [r.track.muted, r.track.readyState]), w.pc.getTransceivers().map((t) => [t.mid, t.currentDirection])]; // TEMPORARY
   for (const w of state.peers.values()) (await w.pc.getStats()).forEach((s) => {
-    if (s.type === 'inbound-rtp') { (got.rtp ||= []).push([s.packetsReceived, s.totalAudioEnergy, s.totalSamplesReceived, s.concealedSamples, s.audioLevel]); got.packets += s.packetsReceived; got.energy += s.totalAudioEnergy || 0; }
+    if (s.type === 'inbound-rtp') { got.packets += s.packetsReceived; got.energy += s.totalAudioEnergy || 0; }
   });
   return got;
 });
@@ -130,9 +129,7 @@ async function ride(browser, kind) {
   samples.forEach((s) => console.log(JSON.stringify(s)));
   fs.mkdirSync(OUT, { recursive: true });
   for (const shot of ['1-welcome', '2-connection', '3-join', '3-create', '4-invite', '5-room']) {
-    try { adb('pull', `/sdcard/Android/data/com.motocomm.app/files/${shot}.png`, `${OUT}/${kind}-${shot}.png`);
-      const jpg = await page.evaluate(async (d) => { const i = new Image(); i.src = d; await i.decode(); const c = document.createElement('canvas'); c.width = 540; c.height = 540 * i.height / i.width; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.8); }, `data:image/png;base64,${fs.readFileSync(`${OUT}/${kind}-${shot}.png`, 'base64')}`); console.log(`SHOT ${kind}-${shot} ${jpg.split(',')[1]}`); // TEMPORARY
-    } catch { /* not in this ride */ }
+    try { adb('pull', `/sdcard/Android/data/com.motocomm.app/files/${shot}.png`, `${OUT}/${kind}-${shot}.png`); } catch { /* not in this ride */ }
   }
 
   const grew = (list, key, by = 0) => list.length > 1 && Math.max(...list.map((s) => s[key])) > list[0][key] + by;
@@ -145,7 +142,6 @@ async function ride(browser, kind) {
   else checks.push(['web rider hears the phone\'s music', grew(samples, 'music')]);
   if (kind === 'direct') checks.push(['voice keeps flowing with the screen off', asleep.length > 5 && grew(asleep, 'energy', 0.05)], ['music keeps flowing with the screen off', grew(asleep, 'music')]);
   for (const [name, ok] of checks) console.log(`  ${ok ? '✓' : '✗ FAIL:'} ${name}`);
-  console.log(adb('logcat', '-d', '-s', 'motocomm')); adb('logcat', '-c'); // TEMPORARY
   await ctx.close();
   return checks.every(([, ok]) => ok);
 }
@@ -156,7 +152,7 @@ async function ride(browser, kind) {
   adb('install', '-r', `${APK}/androidTest/debug/app-debug-androidTest.apk`);
   const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
   let ok = true;
-  for (const kind of ONLINE ? ['online'] : ['direct', 'server', ...Array(14).fill('host')] /* TEMPORARY */) ok = await ride(browser, kind) && ok;
+  for (const kind of ONLINE ? ['online'] : ['direct', 'server', 'host']) ok = await ride(browser, kind) && ok;
   await browser.close();
   process.exit(ok ? 0 : 1);
 })().catch((e) => { console.error('TEST CRASH:', e); process.exit(1); });
