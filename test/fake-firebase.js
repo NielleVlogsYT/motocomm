@@ -26,8 +26,10 @@ const profiles = new Map(); // uid -> Firestore fields
 const uidOf = (t) => JSON.parse(Buffer.from(t.split('.')[1], 'base64url')).sub;
 
 /** Answers one request: { status, body }. `url` is the real Google address or a path holding it. */
-function answer(method, url, text, auth) {
+function answer(method, url, text, headers) {
   const fail = (status, message) => ({ status, body: { error: { code: status, message } } });
+  const auth = headers.authorization;
+  if (text && !/json|urlencoded/.test(headers['content-type'])) return fail(400, 'Invalid content-type'); // as the real one
   const json = () => JSON.parse(text || '{}');
   const login = (email, uid) => ({ status: 200, body: { localId: uid, email, idToken: token(uid), refreshToken: `refresh-${uid}`, expiresIn: '3600' } });
   if (url.includes('accounts:signUp')) {
@@ -58,7 +60,7 @@ function serve() {
   return http.createServer((req, res) => {
     let text = '';
     req.on('data', (d) => { text += d; }).on('end', () => {
-      const { status, body } = answer(req.headers['x-http-method-override'] || req.method, req.url, text, req.headers.authorization);
+      const { status, body } = answer(req.method, req.url, text, req.headers);
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     });
   }).listen(0);
@@ -68,7 +70,7 @@ function serve() {
 async function intercept(context) {
   await context.route(/^https:\/\/(identitytoolkit|securetoken|firestore)\.googleapis\.com\//, async (route) => {
     const req = route.request();
-    const { status, body } = answer(req.method(), req.url(), req.postData(), req.headers().authorization);
+    const { status, body } = answer(req.method(), req.url(), req.postData(), req.headers());
     await route.fulfill({ status, json: body, headers: { 'access-control-allow-origin': '*' } });
   });
 }

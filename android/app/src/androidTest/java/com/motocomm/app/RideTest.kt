@@ -102,7 +102,7 @@ class RideTest {
     @Test fun ride() {
         val kind = args.getString("ride")!!
         instrumentation.uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.RECORD_AUDIO)
-        logIn(new = kind != "server")
+        logIn(new = kind == "direct" || kind == "online") // the others use the first ride's account
         screenshot("2-connection")
         tap(when (kind) { "online" -> "Mobile data"; "server" -> "Router"; else -> "Hotspot" })
         if (kind == "host") return hostRoom()

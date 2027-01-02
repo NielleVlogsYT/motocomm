@@ -16,7 +16,7 @@ MotoComm is a group intercom + music player. Riders join a room by short code, o
 
 ## Positioning
 
-No accounts, and it works with or without internet: the same server runs online for riders on mobile data, or on a phone's hotspot where there is no signal.
+It works with or without internet: the same server runs online for riders on mobile data, or inside the Android app on a hotspot where there is no signal. Riders log in once and join with a code only, never a link or address.
 
 ## Operating Context
 
@@ -28,7 +28,9 @@ No accounts, and it works with or without internet: the same server runs online 
 
 ## Capabilities and Constraints
 
-- Create/join rooms (4-char unambiguous code alphabet), up to 6 riders, full mesh voice
+- Home screen: night ride film (black and green), welcome, accounts (email or Google, Firebase), profile with name, photo and motorcycle
+- Choice of connection: hotspot, router (room on an Android phone, 4-char code) or mobile data (online server, 6-char code)
+- Create/join rooms by code, up to 6 riders, full mesh voice
 - GO LIVE voice toggle, mute, mic gain, own music level, per-rider listener music volume, auto-duck music for voices (toggle + depth)
 - GPS speedometer (KM/H), local music player (track/folder load, playlist, MediaSession)
 - Host: lock room, kick rider (confirm modal), end for all (confirm modal)

@@ -142,6 +142,8 @@ class Accounts(private val prefs: SharedPreferences) {
         val MESSAGES = mapOf(
             "EMAIL_EXISTS" to "There is already an account with that email. Log in instead.",
             "INVALID_LOGIN_CREDENTIALS" to "That email and password don't match. Check both, or reset your password.",
+            "INVALID_PASSWORD" to "That email and password don't match. Check both, or reset your password.",
+            "EMAIL_NOT_FOUND" to "There is no account with that email yet. Create one.",
             "INVALID_EMAIL" to "That doesn't look like an email address.",
             "WEAK_PASSWORD" to "Use a password of at least 6 characters.",
             "TOO_MANY_ATTEMPTS_TRY_LATER" to "Too many tries. Wait a few minutes, then try again.",

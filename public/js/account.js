@@ -17,9 +17,12 @@ const Account = (() => {
         try { me ? localStorage.setItem(KEY, JSON.stringify(me)) : localStorage.removeItem(KEY); } catch { /* private mode: until the page closes */ }
     }
 
+    const JSON_TYPE = { 'Content-Type': 'application/json' };
     const MESSAGES = {
         EMAIL_EXISTS: 'There is already an account with that email. Log in instead.',
         INVALID_LOGIN_CREDENTIALS: 'That email and password don\u2019t match. Check both, or reset your password.',
+        INVALID_PASSWORD: 'That email and password don\u2019t match. Check both, or reset your password.',
+        EMAIL_NOT_FOUND: 'There is no account with that email yet. Create one.',
         INVALID_EMAIL: 'That doesn\u2019t look like an email address.',
         WEAK_PASSWORD: 'Use a password of at least 6 characters.',
         TOO_MANY_ATTEMPTS_TRY_LATER: 'Too many tries. Wait a few minutes, then try again.',
@@ -29,7 +32,7 @@ const Account = (() => {
     async function call(url, body, options = {}) {
         let res;
         try {
-            res = await fetch(url, { method: 'POST', body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000), ...options });
+            res = await fetch(url, { method: 'POST', headers: JSON_TYPE, body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000), ...options });
         } catch {
             throw new Error('No internet. Check your connection and try again.');
         }
@@ -52,7 +55,7 @@ const Account = (() => {
         if (Date.now() < validUntil) return idToken;
         try {
             const res = await call(`https://securetoken.googleapis.com/v1/token?key=${config.apiKey}`, null,
-                { body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: me.refreshToken }) });
+                { headers: {}, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: me.refreshToken }) });
             remember(res.id_token, res.refresh_token, res.expires_in);
             save();
             return idToken;
@@ -66,7 +69,7 @@ const Account = (() => {
     async function profile(method, values) {
         const fields = values && Object.fromEntries(FIELDS.map((k) => [k, { stringValue: values[k] || '' }]));
         const url = `https://firestore.googleapis.com/v1/projects/${config.projectId}/databases/(default)/documents/users/${me.uid}`;
-        const res = await call(url, null, { method, headers: { Authorization: `Bearer ${await token()}` }, body: fields && JSON.stringify({ fields }) });
+        const res = await call(url, null, { method, headers: { ...JSON_TYPE, Authorization: `Bearer ${await token()}` }, body: fields && JSON.stringify({ fields }) });
         for (const k of FIELDS) me[k] = (res.fields && res.fields[k] && res.fields[k].stringValue) || '';
         save();
     }

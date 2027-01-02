@@ -129,7 +129,9 @@ async function ride(browser, kind) {
   samples.forEach((s) => console.log(JSON.stringify(s)));
   fs.mkdirSync(OUT, { recursive: true });
   for (const shot of ['1-welcome', '2-connection', '3-join', '3-create', '4-invite', '5-room']) {
-    try { adb('pull', `/sdcard/Android/data/com.motocomm.app/files/${shot}.png`, `${OUT}/${kind}-${shot}.png`); } catch { /* not in this ride */ }
+    try { adb('pull', `/sdcard/Android/data/com.motocomm.app/files/${shot}.png`, `${OUT}/${kind}-${shot}.png`);
+      const jpg = await page.evaluate(async (d) => { const i = new Image(); i.src = d; await i.decode(); const c = document.createElement('canvas'); c.width = 540; c.height = 540 * i.height / i.width; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.8); }, `data:image/png;base64,${fs.readFileSync(`${OUT}/${kind}-${shot}.png`, 'base64')}`); console.log(`SHOT ${kind}-${shot} ${jpg.split(',')[1]}`); // TEMPORARY
+    } catch { /* not in this ride */ }
   }
 
   const grew = (list, key, by = 0) => list.length > 1 && Math.max(...list.map((s) => s[key])) > list[0][key] + by;
@@ -138,7 +140,7 @@ async function ride(browser, kind) {
   const checks = [['the ride on the phone', /OK \(1 test\)/.test(report)]];
   if (kind === 'server') checks.push(['web rider hears the phone\'s voice', grew(samples, 'voice')]);
   else checks.push(['web rider hears the phone\'s voice', voice]);
-  if (kind === 'host') checks.push(['everyone hears that the ride ended', /ended/.test(await page.textContent('#lobbyStatus'))]);
+  if (kind === 'host') checks.push(['everyone hears that the ride ended', /ended/.test(await page.evaluate(() => document.querySelector('#lobbyStatus')?.textContent))]);
   else checks.push(['web rider hears the phone\'s music', grew(samples, 'music')]);
   if (kind === 'direct') checks.push(['voice keeps flowing with the screen off', asleep.length > 5 && grew(asleep, 'energy', 0.05)], ['music keeps flowing with the screen off', grew(asleep, 'music')]);
   for (const [name, ok] of checks) console.log(`  ${ok ? '✓' : '✗ FAIL:'} ${name}`);
