@@ -38,7 +38,11 @@ class Host(private val app: Context, private val scope: CoroutineScope, private 
             port = withContext(Dispatchers.IO) { freePort() }
             val l = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
-                override fun onServiceDisconnected(name: ComponentName?) { stop(); onCrash() }
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    Log.e("motocomm", "the room's server stopped: " + runCatching { File(app.filesDir, "host.log").readText().takeLast(3000) }.getOrNull())
+                    stop()
+                    onCrash()
+                }
             }
             link = l
             app.bindService(Intent(app, HostService::class.java).putExtra("port", port), l, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
@@ -89,8 +93,7 @@ class HostService : Service() {
         try {
             val dir = unpack()
             System.loadLibrary("motocomm-host")
-            val code = startNode(arrayOf("node", File(dir, "host.js").path, "$port"), log.path)
-            Log.e("motocomm", "server stopped with $code\n${log.readText().takeLast(3000)}")
+            startNode(arrayOf("node", File(dir, "host.js").path, "$port"), log.path)
         } catch (e: Throwable) { // also a library that doesn't load
             Log.e("motocomm", "server failed", e)
         }

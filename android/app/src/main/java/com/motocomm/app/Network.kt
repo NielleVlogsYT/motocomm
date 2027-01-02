@@ -10,6 +10,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -61,11 +62,13 @@ suspend fun findRoom(app: Context, code: String): String? = withContext(Dispatch
                 runCatching { socket.send(DatagramPacket(question, question.size, InetAddress.getByAddress(a), FIND_PORT)) }
             }
             val until = System.nanoTime() + 700_000_000
-            while (open.isNotEmpty() && System.nanoTime() < until) for ((socket, _) in open) {
+            while (open.isNotEmpty() && System.nanoTime() < until) for ((socket, place) in open) {
                 val packet = DatagramPacket(ByteArray(64), 64)
                 try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue } catch (_: java.io.IOException) { Thread.sleep(20); continue }
                 val port = answer.matchEntire(String(packet.data, 0, packet.length))?.groupValues?.get(1) ?: continue
-                return@withContext "https://${packet.address.hostAddress}:$port"
+                // Some networks answer from an address that only takes searches.
+                val works = runCatching { (place.network?.socketFactory ?: SocketFactory.getDefault()).createSocket().use { it.connect(InetSocketAddress(packet.address, port.toInt()), 1000) } }.isSuccess
+                if (works) return@withContext "https://${packet.address.hostAddress}:$port"
             }
         }
         null
