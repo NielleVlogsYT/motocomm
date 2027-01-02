@@ -47,8 +47,9 @@ const blockCalls = () => {
 // What the web rider has received from the phone so far.
 const received = (p) => p.evaluate(async () => {
   const got = { packets: 0, energy: 0, voice: window.heard.voice, music: window.heard.music };
+  for (const w of state.peers.values()) got.debug = [w.streamIds, w.unclassified.length, w.audioEl && [w.audioEl.paused, w.audioEl.currentTime, w.audioEl.srcObject?.id], w.pc.getReceivers().map((r) => [r.track.muted, r.track.readyState]), w.pc.getTransceivers().map((t) => [t.mid, t.currentDirection])]; // TEMPORARY
   for (const w of state.peers.values()) (await w.pc.getStats()).forEach((s) => {
-    if (s.type === 'inbound-rtp') { got.packets += s.packetsReceived; got.energy += s.totalAudioEnergy || 0; }
+    if (s.type === 'inbound-rtp') { (got.rtp ||= []).push([s.packetsReceived, s.totalAudioEnergy, s.totalSamplesReceived, s.concealedSamples, s.audioLevel]); got.packets += s.packetsReceived; got.energy += s.totalAudioEnergy || 0; }
   });
   return got;
 });

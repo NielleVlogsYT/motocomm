@@ -58,6 +58,7 @@ suspend fun findRoom(app: Context, code: String): String? = withContext(Dispatch
     fun gateways(p: Place) = app.connectivity.getLinkProperties(p.network)?.routes.orEmpty().mapNotNull { it.gateway as? Inet4Address }.filter { !it.isAnyLocalAddress }
     val open = places(app).mapNotNull { p -> runCatching { DatagramSocket().also { p.network?.bindSocket(it); it.soTimeout = 50 } to p }.getOrNull() }
     fun ask(addresses: (Place) -> List<InetAddress>, wait: Long): String? {
+        for ((_, place) in open) android.util.Log.i("motocomm", "find $code from ${place.address}/${place.prefix} on ${place.network}, gateways ${gateways(place)}") // TEMPORARY
         for ((socket, place) in open) for (a in addresses(place)) {
             runCatching { socket.send(DatagramPacket(question, question.size, a, FIND_PORT)) }
         }
@@ -68,6 +69,7 @@ suspend fun findRoom(app: Context, code: String): String? = withContext(Dispatch
             val port = answer.matchEntire(String(packet.data, 0, packet.length))?.groupValues?.get(1) ?: continue
             // Some networks answer from an address that only takes searches.
             val works = runCatching { (place.network?.socketFactory ?: SocketFactory.getDefault()).createSocket().use { it.connect(InetSocketAddress(packet.address, port.toInt()), 1000) } }.isSuccess
+            android.util.Log.i("motocomm", "answer from ${packet.address}:$port, works $works") // TEMPORARY
             if (works) return "https://${packet.address.hostAddress}:$port"
         }
         return null
