@@ -145,6 +145,7 @@ async function ride(browser, kind) {
   else checks.push(['web rider hears the phone\'s music', grew(samples, 'music')]);
   if (kind === 'direct') checks.push(['voice keeps flowing with the screen off', asleep.length > 5 && grew(asleep, 'energy', 0.05)], ['music keeps flowing with the screen off', grew(asleep, 'music')]);
   for (const [name, ok] of checks) console.log(`  ${ok ? '✓' : '✗ FAIL:'} ${name}`);
+  console.log(adb('logcat', '-d', '-s', 'motocomm')); adb('logcat', '-c'); // TEMPORARY
   await ctx.close();
   return checks.every(([, ok]) => ok);
 }
@@ -155,7 +156,7 @@ async function ride(browser, kind) {
   adb('install', '-r', `${APK}/androidTest/debug/app-debug-androidTest.apk`);
   const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
   let ok = true;
-  for (const kind of ONLINE ? ['online'] : ['direct', 'server', 'host']) ok = await ride(browser, kind) && ok;
+  for (const kind of ONLINE ? ['online'] : ['direct', 'server', 'host', 'server', 'host', 'server', 'host', 'host', 'host'] /* TEMPORARY */) ok = await ride(browser, kind) && ok;
   await browser.close();
   process.exit(ok ? 0 : 1);
 })().catch((e) => { console.error('TEST CRASH:', e); process.exit(1); });

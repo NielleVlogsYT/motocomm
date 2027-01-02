@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
@@ -56,33 +57,34 @@ suspend fun findRoom(app: Context, code: String): String? = withContext(Dispatch
     val question = "MOTOCOMM?$code".toByteArray()
     val answer = Regex("MOTOCOMM!$code:(\\d+)")
     fun gateways(p: Place) = app.connectivity.getLinkProperties(p.network)?.routes.orEmpty().mapNotNull { it.gateway as? Inet4Address }.filter { !it.isAnyLocalAddress }
-    val open = places(app).mapNotNull { p -> runCatching { DatagramSocket().also { p.network?.bindSocket(it); it.soTimeout = 50 } to p }.getOrNull() }
     fun ask(addresses: (Place) -> List<InetAddress>, wait: Long): String? {
-        for ((_, place) in open) android.util.Log.i("motocomm", "find $code from ${place.address}/${place.prefix} on ${place.network}, gateways ${gateways(place)}") // TEMPORARY
-        for ((socket, place) in open) for (a in addresses(place)) {
-            runCatching { socket.send(DatagramPacket(question, question.size, a, FIND_PORT)) }
+        // New sockets each time, so a late answer to an earlier question can't hold up this one.
+        val open = places(app).mapNotNull { p -> runCatching { DatagramSocket().also { p.network?.bindSocket(it); it.soTimeout = 50 } to p }.getOrNull() }
+        try {
+            for ((socket, place) in open) for (a in addresses(place)) {
+                runCatching { socket.send(DatagramPacket(question, question.size, a, FIND_PORT)) }
+            }
+            Log.i("motocomm", "looking for $code from ${open.map { (_, p) -> "${p.address.hostAddress}/${p.prefix} via ${gateways(p)}" }}")
+            val until = System.nanoTime() + wait * 1_000_000
+            while (open.isNotEmpty() && System.nanoTime() < until) for ((socket, place) in open) {
+                val packet = DatagramPacket(ByteArray(64), 64)
+                try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue } catch (_: java.io.IOException) { Thread.sleep(20); continue }
+                val port = answer.matchEntire(String(packet.data, 0, packet.length))?.groupValues?.get(1) ?: continue
+                // Some networks answer from an address that only takes searches.
+                val works = runCatching { (place.network?.socketFactory ?: SocketFactory.getDefault()).createSocket().use { it.connect(InetSocketAddress(packet.address, port.toInt()), 1000) } }
+                Log.i("motocomm", "$code answered from ${packet.address.hostAddress}:$port, ${works.exceptionOrNull() ?: "works"}")
+                if (works.isSuccess) return "https://${packet.address.hostAddress}:$port"
+            }
+            return null
+        } finally {
+            open.forEach { it.first.close() }
         }
-        val until = System.nanoTime() + wait * 1_000_000
-        while (open.isNotEmpty() && System.nanoTime() < until) for ((socket, place) in open) {
-            val packet = DatagramPacket(ByteArray(64), 64)
-            try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue } catch (_: java.io.IOException) { Thread.sleep(20); continue }
-            val port = answer.matchEntire(String(packet.data, 0, packet.length))?.groupValues?.get(1) ?: continue
-            // Some networks answer from an address that only takes searches.
-            val works = runCatching { (place.network?.socketFactory ?: SocketFactory.getDefault()).createSocket().use { it.connect(InetSocketAddress(packet.address, port.toInt()), 1000) } }.isSuccess
-            android.util.Log.i("motocomm", "answer from ${packet.address}:$port, works $works") // TEMPORARY
-            if (works) return "https://${packet.address.hostAddress}:$port"
-        }
-        return null
     }
-    try {
-        repeat(3) {
-            // The phone that shares the hotspot is the gateway, and usually the host. So it's asked first.
-            (ask(::gateways, 300) ?: ask({ p -> neighbours(p.address.address, p.prefix).map(InetAddress::getByAddress) }, 700))?.let { return@withContext it }
-        }
-        null
-    } finally {
-        open.forEach { it.first.close() }
+    repeat(3) {
+        // The phone that shares the hotspot is the gateway, and usually the host. So it's asked first.
+        (ask(::gateways, 300) ?: ask({ p -> neighbours(p.address.address, p.prefix).map(InetAddress::getByAddress) }, 700))?.let { return@withContext it }
     }
+    null
 }
 
 /** Connections to a server on the same Wi-Fi, also while that Wi-Fi has no internet. */
