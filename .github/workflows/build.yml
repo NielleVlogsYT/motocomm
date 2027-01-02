@@ -79,9 +79,6 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: node test/android.js || (adb logcat -d | grep -iE "motocomm|org.webrtc|AndroidRuntime" | tail -300; exit 1)
-      - name: Show the screenshots in this log
-        if: always()
-        run: for f in android-test/*.png; do echo "SHOT $f"; convert "$f" -resize 400x -quality 60 jpg:- | base64 -w0; echo; done
       - uses: actions/upload-artifact@v5
         if: always()
         with: { name: 'screens-${{ matrix.api }}', path: android-test }

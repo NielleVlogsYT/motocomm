@@ -185,6 +185,7 @@ private fun Lobby(state: UiState, intercom: Intercom, linkCode: String) {
         status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, textAlign = TextAlign.Center,
         color = if (state.busy) Muted else MaterialTheme.colorScheme.error,
     )
+    if (state.busy) SmallButton("Cancel") { intercom.cancelEnter() }
 }
 
 // ---------- Room ----------

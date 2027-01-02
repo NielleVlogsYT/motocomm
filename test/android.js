@@ -86,6 +86,12 @@ async function ride(browser, link) {
     try { adb('pull', `/sdcard/Android/data/com.motocomm.app/files/${shot}.png`, `${OUT}/${link}-${shot}.png`); } catch { /* the test stopped before it */ }
   }
 
+  for (const f of fs.readdirSync(OUT).filter((n) => n.startsWith(link))) { // TEMP
+    const v = await browser.newPage({ viewport: { width: 400, height: 890 } });
+    await v.setContent(`<body style="margin:0"><img width=400 src="data:image/png;base64,${fs.readFileSync(`${OUT}/${f}`, 'base64')}">`);
+    console.log('SHOT', f); console.log((await v.screenshot({ type: 'jpeg', quality: 60 })).toString('base64'));
+  } // TEMP
+
   const grew = (list, key, by = 0) => list.length > 1 && Math.max(...list.map((s) => s[key])) > list[0][key] + by;
   const asleep = samples.filter((s) => s.screen && s.screen !== 'Awake');
   const checks = [['the ride on the phone', /OK \(1 test\)/.test(report)], ['web rider hears the phone\'s music', grew(samples, 'music')]];

@@ -14,12 +14,12 @@ import io.socket.client.Socket
 import io.socket.emitter.Emitter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
@@ -218,11 +218,12 @@ class Intercom(private val app: Context) {
         update { copy(server = server, busy = true, message = null) }
         connect(server)
         request.put("name", s.name)
-        scope.launch {
+        entering = scope.launch {
             // A sleeping free web host needs up to a minute to wake up.
             val started = now()
-            while (isActive && socket?.connected() != true && now() - started < 75_000) {
-                if (now() - started > 6000) update { copy(message = "Waiting for the server to wake up…") }
+            val patience = if (isLocalNetwork(URI(server).host)) 10_000 else 75_000
+            while (socket?.connected() != true && now() - started < patience) {
+                if (patience > 10_000 && now() - started > 6000) update { copy(message = "Waiting for the server to wake up…") }
                 delay(200)
             }
             val res = ask(event, request)
@@ -233,6 +234,14 @@ class Intercom(private val app: Context) {
                 else -> enterRoom(res)
             }
         }
+    }
+
+    private var entering: Job? = null
+    fun cancelEnter() {
+        if (!state.value.busy) return
+        entering?.cancel()
+        disconnect() // at worst the server holds an empty seat for two minutes
+        update { copy(busy = false, message = null) }
     }
 
     /** Back to the room this phone was in when Android or the rider closed the app. */
