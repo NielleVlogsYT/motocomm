@@ -6,13 +6,14 @@ import android.os.SystemClock
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,20 +60,64 @@ class RideTest {
         return File(app.cacheDir, "Road song.wav").apply { DataOutputStream(outputStream()).use { it.write(b.array()) } }
     }
 
+    private fun tap(text: String) = ui.onNodeWithText(text).performScrollTo().performClick()
+    private fun type(field: String, text: String) = ui.onNodeWithText(field).performScrollTo().performTextInput(text)
+
+    /** From the welcome to the choice of connection, once with a new account and once with the same one. */
+    private fun logIn(new: Boolean) {
+        screenshot("1-welcome")
+        tap(if (new) "Create account" else "Log in")
+        if (new) {
+            type("Your name", "Droid")
+            type("Motorcycle (optional)", "Honda Click 125")
+        }
+        type("Email", "droid@example.com")
+        type("Password", "long enough")
+        ui.onNodeWithText("Password").performImeAction()
+        wait("logged in") { state.account != null && !state.busy }
+        assertEquals("Honda Click 125", state.account!!.bike) // from the database
+    }
+
+    /** This phone runs the room; a rider joins with the code. */
+    private fun hostRoom() {
+        ui.onNodeWithText("Create room").performScrollTo()
+        screenshot("3-create")
+        tap("Create room")
+        wait("room on this phone", 60) { state.room != null }
+        assertTrue("$state", state.hosting && state.isHost && state.room!!.length == 4)
+        File(app.getExternalFilesDir(null), "room.txt").writeText("${state.room} ${state.server.substringAfterLast(':')}")
+        ui.onNodeWithText("Invite").performClick()
+        screenshot("4-invite")
+        ui.onNodeWithText("Done").performClick()
+        wait("web rider", 60) { state.riders.size == 2 }
+        app.intercom.testBeeps = true
+        tap("GO LIVE")
+        wait("voice link") { state.live && state.riders.first { !it.isMe }.link != Link.CONNECTING }
+        SystemClock.sleep(12_000)
+        assertTrue("still connected: $state", state.connected && state.live)
+        instrumentation.runOnMainSync { app.intercom.leave() }
+        wait("left") { state.room == null }
+    }
+
     @Test fun ride() {
-        val direct = args.getString("link") != "server"
+        val kind = args.getString("ride")!!
         instrumentation.uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.RECORD_AUDIO)
-        ui.onNodeWithText("Your name").performTextInput("Droid")
-        ui.onNodeWithText("Server address or invite link").run { performTextClearance(); performTextInput("${args.getString("server")}/?room=${args.getString("room")}") }
-        screenshot("1-lobby")
-        ui.onNodeWithText("Join room").performScrollTo().performClick()
+        logIn(new = kind != "server")
+        screenshot("2-connection")
+        tap(when (kind) { "online" -> "Mobile data"; "server" -> "Router"; else -> "Hotspot" })
+        if (kind == "host") return hostRoom()
+
+        // Only the code: the app finds the server.
+        type("Room code", args.getString("room")!!.lowercase())
+        screenshot("3-join")
+        tap("Join room")
         wait("joined") { state.room == args.getString("room") && state.riders.size == 2 }
 
         app.intercom.testBeeps = true
         ui.onNodeWithText("GO LIVE").performClick()
-        wait("voice link") { state.live && state.riders.first { !it.isMe }.link == if (direct) Link.DIRECT else Link.SERVER }
-        if (direct) wait("hearing the web rider") { app.intercom.heardVoice > 0 }
-        screenshot("2-room")
+        wait("voice link") { state.live && state.riders.first { !it.isMe }.link == if (kind == "server") Link.SERVER else Link.DIRECT }
+        if (kind != "server") wait("hearing the web rider") { app.intercom.heardVoice > 0 }
+        screenshot("5-room")
 
         instrumentation.runOnMainSync { app.intercom.loadMusic(listOf(Uri.fromFile(tone()))) }
         wait("music") { state.music.playing }
@@ -99,5 +144,18 @@ class RideTest {
         assertTrue("alone but live: $state", state.connected && state.live)
         instrumentation.runOnMainSync { app.intercom.leave() }
         wait("left") { state.room == null }
+    }
+
+    companion object {
+        /** Before the app opens: a stand-in for Google's login, and an online server of our own. */
+        @BeforeClass @JvmStatic fun servers() {
+            val args = InstrumentationRegistry.getArguments()
+            InstrumentationRegistry.getInstrumentation().run {
+                runOnMainSync {
+                    targetContext.intercom.accounts.testServer = args.getString("google")
+                    args.getString("server")?.let { targetContext.intercom.onlineServer = it }
+                }
+            }
+        }
     }
 }

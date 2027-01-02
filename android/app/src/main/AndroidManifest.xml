@@ -48,5 +48,11 @@
             android:name=".IntercomService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+
+        <!-- In its own process, because Node.js can't be stopped and started again in one. -->
+        <service
+            android:name=".HostService"
+            android:exported="false"
+            android:process=":host" />
     </application>
 </manifest>

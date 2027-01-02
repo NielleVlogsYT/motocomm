@@ -115,8 +115,8 @@ const SCENARIOS = [
     const b = await open();
     let got;
     try {
-      await a.fill('#hostName', 'A'); await a.press('#hostName', 'Enter'); await a.waitForFunction(inRoom);
-      await b.fill('#joinName', 'B'); await b.fill('#joinCode', await a.evaluate(() => state.roomCode));
+      await a.fill('#riderName', 'A'); await a.click('#createRoomBtn'); await a.waitForFunction(inRoom);
+      await b.fill('#riderName', 'B'); await b.fill('#joinCode', await a.evaluate(() => state.roomCode));
       await b.press('#joinCode', 'Enter'); await b.waitForFunction(inRoom);
       await steps(a, b);
       await sleep(3000);

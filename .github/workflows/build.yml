@@ -25,6 +25,7 @@ jobs:
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
       - run: npm run test:voice
       - run: ONLINE=1 node test/voice-mesh.js
+      - run: node test/home.js
 
   apk:
     runs-on: ubuntu-latest
@@ -33,6 +34,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21, cache: gradle }
+      - uses: actions/setup-node@v5 # packs the server into the app
+        with: { node-version: 22, cache: npm }
       - name: Signing key
         if: env.KEYSTORE != ''
         env:
@@ -78,7 +81,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: node test/android.js || (adb logcat -d | grep -iE "motocomm|org.webrtc|AndroidRuntime" | tail -300; exit 1)
+          script: (node test/android.js && ONLINE=1 node test/android.js) || (adb logcat -d | grep -iE "motocomm|org.webrtc|AndroidRuntime" | tail -300; exit 1)
       - uses: actions/upload-artifact@v5
         if: always()
         with: { name: 'screens-${{ matrix.api }}', path: android-test }

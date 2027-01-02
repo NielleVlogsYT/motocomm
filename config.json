@@ -1,0 +1,8 @@
+{
+  "server": "",
+  "firebase": {
+    "apiKey": "",
+    "projectId": "",
+    "googleClientId": ""
+  }
+}

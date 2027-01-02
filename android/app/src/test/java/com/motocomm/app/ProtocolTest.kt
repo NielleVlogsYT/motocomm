@@ -24,6 +24,14 @@ class ProtocolTest {
         listOf("172.32.0.1", "8.8.8.8", "192.168.1.evil.com", "10.0.0", "10.0.0.999", "example.com").forEach { assertFalse(it, isLocalNetwork(it)) }
     }
 
+    @Test fun searchesTheWholeNetwork() {
+        fun all(a: List<Int>, prefix: Int) = neighbours(ByteArray(4) { a[it].toByte() }, prefix).map { n -> n.joinToString(".") { (it.toInt() and 255).toString() } }
+        assertEquals(List(254) { "192.168.43.${it + 1}" }, all(listOf(192, 168, 43, 87), 24))
+        assertEquals(listOf("172.20.10.1", "172.20.10.14"), all(listOf(172, 20, 10, 3), 28).let { listOf(it.first(), it.last()) }) // iPhone hotspot
+        assertEquals(254, all(listOf(10, 1, 2, 3), 8).size)
+        assertEquals("192.168.7.254", all(listOf(192, 168, 5, 1), 22).last())
+    }
+
     @Test fun musicSectionGetsMusicSettings() {
         val theirs = "v=0\r\nm=audio 9\r\na=mid:0\r\na=msid:V t\r\nm=audio 9\r\na=mid:1\r\na=msid:M t\r\n"
         val mine = "v=0\r\n" + listOf(0, 1).joinToString("") { "m=audio 9\r\na=mid:$it\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n" }

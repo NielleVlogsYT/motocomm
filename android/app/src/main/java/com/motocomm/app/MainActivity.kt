@@ -36,8 +36,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,7 +44,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -60,7 +57,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,9 +71,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,11 +78,12 @@ import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
+import java.net.URI
 import kotlin.math.roundToInt
 
-private val Muted = Color(0xFFAAB5C1)
+internal val Muted = Color(0xFFAAB5C1)
 private val Green = Color(0xFF1DB954)
-private val GreenText = Color(0xFF3FD98C)
+internal val GreenText = Color(0xFF3FD98C)
 private val Warn = Color(0xFFFFD166)
 private val Red = Color(0xFFDC2626)
 
@@ -104,7 +98,7 @@ private val Colors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
-    private var linkCode by mutableStateOf("")
+    private var link by mutableStateOf<Invite?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,13 +110,12 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = Colors) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val state by intercom.state.collectAsState()
-                    Column(
+                    if (state.room == null) Home(state, intercom, link)
+                    else Column(
                         Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        if (state.room == null) Lobby(state, intercom, linkCode) else Room(state, intercom)
-                    }
+                    ) { Room(state, intercom) }
                 }
             }
         }
@@ -133,60 +126,14 @@ class MainActivity : ComponentActivity() {
         openLink(intent)
     }
 
-    /** From the web page: fills in the address and the code. Joining stays the rider's own tap. */
+    /** From the web page: fills in the code. Joining stays the rider's own tap. */
     private fun openLink(intent: Intent?) {
-        val link = intent?.data?.takeIf { it.scheme == "motocomm" } ?: return
+        val data = intent?.data?.takeIf { it.scheme == "motocomm" } ?: return
         if (intercom.state.value.room != null) return
-        link.getQueryParameter("server")?.let(::parseInvite)?.let { intercom.setServer(it.server) }
-        linkCode = cleanCode(link.getQueryParameter("room") ?: "")
+        // Links can come from anywhere, so the only server one may name is on the riders' own network.
+        val server = data.getQueryParameter("server")?.let(::parseInvite)?.server?.takeIf { isLocalNetwork(URI(it).host) }
+        link = Invite(server ?: "", cleanCode(data.getQueryParameter("room") ?: ""))
     }
-}
-
-// ---------- Lobby ----------
-
-@Composable
-private fun Lobby(state: UiState, intercom: Intercom, linkCode: String) {
-    var code by rememberSaveable(linkCode) { mutableStateOf(linkCode) }
-    Row(Modifier.padding(top = 24.dp).semantics { heading() }) {
-        Text("Moto", fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Comm", fontSize = 40.sp, fontWeight = FontWeight.ExtraBold, color = GreenText)
-    }
-    Text("Group intercom for riders", color = Muted)
-    Panel {
-        OutlinedTextField(
-            state.name, intercom::setName, Modifier.fillMaxWidth(), label = { Text("Your name") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-        )
-        OutlinedTextField(
-            state.server,
-            { text ->
-                // A pasted invite link fills in the code too.
-                val invite = parseInvite(text)
-                if (invite?.room != null) { code = invite.room; intercom.setServer(invite.server) } else intercom.setServer(text)
-            },
-            Modifier.fillMaxWidth(), label = { Text("Server address or invite link") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-        )
-    }
-    Panel {
-        OutlinedTextField(
-            code, { code = cleanCode(it) }, Modifier.fillMaxWidth(), label = { Text("Room code") }, singleLine = true,
-            textStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center, letterSpacing = 6.sp),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { if (code.length >= 4) intercom.join(code) }),
-        )
-        BigButton("Join room", enabled = code.length >= 4 && !state.busy) { intercom.join(code) }
-    }
-    Panel {
-        Text("No code yet?", color = Muted)
-        BigButton("Create room", enabled = !state.busy, filled = false) { intercom.create() }
-    }
-    val status = state.message ?: if (state.busy) "Connecting…" else ""
-    Text(
-        status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, textAlign = TextAlign.Center,
-        color = if (state.busy) Muted else MaterialTheme.colorScheme.error,
-    )
-    if (state.busy) SmallButton("Cancel") { intercom.cancelEnter() }
 }
 
 // ---------- Room ----------
@@ -207,7 +154,8 @@ private fun Room(state: UiState, intercom: Intercom) {
         )
         if (!state.locked) SmallButton("Invite") { invite = true }
         SmallButton("Leave") {
-            confirm = Confirm("Leave the room?", "You can rejoin with the code while the room is open.", "Leave room") { intercom.leave() }
+            confirm = if (state.hosting) Confirm("End the ride?", "The room runs on this phone, so it ends for everyone.", "End room") { intercom.leave() }
+            else Confirm("Leave the room?", "You can rejoin with the code while the room is open.", "Leave room") { intercom.leave() }
         }
     }
     if (!state.connected) {
@@ -299,8 +247,10 @@ private fun RidersPanel(state: UiState, intercom: Intercom, confirm: (Confirm) -
         state.riders.forEach { r ->
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Avatar(r.name, r.photo, 44.dp)
                     Column(Modifier.weight(1f)) {
                         Text(r.name + if (r.isMe) " (you)" else "", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (r.bike.isNotEmpty()) Text(r.bike, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(if (r.live) "● Live" else "○ Standby", "Host".takeIf { r.isHost }).joinToString("  ·  "), color = if (r.live) GreenText else Muted)
                     }
                     if (state.isHost && !r.isMe) SmallButton("Remove") {
@@ -433,7 +383,7 @@ private fun qrCode(text: String): Bitmap {
 // ---------- Building blocks: large targets for gloves ----------
 
 @Composable
-private fun Panel(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.widthIn(max = 640.dp).fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -444,7 +394,7 @@ private fun Panel(title: String? = null, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-private fun BigButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, filled: Boolean = true, onClick: () -> Unit) {
+internal fun BigButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, filled: Boolean = true, onClick: () -> Unit) {
     val m = modifier.fillMaxWidth().heightIn(min = 60.dp)
     val shape = RoundedCornerShape(14.dp)
     if (filled) Button(onClick, m, enabled, shape) { Text(text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
@@ -456,7 +406,7 @@ private fun BigButton(text: String, modifier: Modifier = Modifier, enabled: Bool
 private fun lightText() = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
 
 @Composable
-private fun SmallButton(text: String, onClick: () -> Unit) {
+internal fun SmallButton(text: String, onClick: () -> Unit) {
     OutlinedButton(onClick, Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp), colors = lightText()) { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 

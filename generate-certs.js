@@ -11,4 +11,4 @@ async function createCertificates() {
     console.log("✅ Success! server.key and server.crt generated successfully.");
 }
 
-createCertificates();
+module.exports = createCertificates();

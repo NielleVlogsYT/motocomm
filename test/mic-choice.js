@@ -40,7 +40,7 @@ function check(name, got, want) {
       };
     }, [plugged, iphone]);
     await page.goto(`https://localhost:${server.address().port}`);
-    await page.fill('#hostName', 'A'); await page.press('#hostName', 'Enter');
+    await page.fill('#riderName', 'A'); await page.click('#createRoomBtn');
     await page.waitForFunction(() => state.roomCode);
     await page.click('#voiceBtn'); await page.waitForFunction(() => state.online);
     return page;

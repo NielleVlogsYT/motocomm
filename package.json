@@ -1,12 +1,12 @@
 {
     "name":  "motocomm",
-    "version":  "2.0.0",
+    "version":  "2.1.0",
     "description":  "Motorcycle group intercom: web app (PWA) and native Android app, online or over a local WiFi hotspot — room-based WebRTC mesh (create/join by short code) with Socket.io signaling. Survives the phone screen turning off (MediaSession + seat rebind rejoin) and an accidental refresh (sessionStorage seat restore, ?room= invite links). Riders can scan a QR code to join the room.",
     "main":  "server.js",
     "scripts":  {
                     "start":  "node server.js",
                     "certs":  "node generate-certs.js",
-                    "test":  "node test/smoke-rooms.js && node test/online.js",
+                    "test":  "node test/smoke-rooms.js && node test/online.js && node test/accounts.js && node test/find-room.js",
                     "test:voice":  "node test/choppy.js && node test/music.js && node test/keep-alive.js && node test/mic-choice.js && node test/voice-mesh.js",
                     "test:android":  "node test/android.js",
                     "skills:add":  "node session-tracker.mjs add",

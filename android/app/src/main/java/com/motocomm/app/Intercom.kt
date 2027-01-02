@@ -12,6 +12,7 @@ import io.socket.client.AckWithTimeout
 import io.socket.client.IO
 import io.socket.client.Socket
 import io.socket.emitter.Emitter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,11 +59,14 @@ import kotlin.math.sqrt
 /** How my voice reaches a rider. */
 enum class Link { CONNECTING, DIRECT, SERVER }
 
-data class Rider(val id: String, val name: String, val live: Boolean, val isHost: Boolean, val isMe: Boolean, val link: Link, val musicLevel: Float)
+data class Rider(val id: String, val name: String, val bike: String, val photo: String, val live: Boolean, val isHost: Boolean, val isMe: Boolean, val link: Link, val musicLevel: Float)
 
 data class UiState(
     val server: String = "",
-    val name: String = "",
+    val name: String = "", // for guests; an account has its own
+    val guest: Boolean = false, // chose to ride without an account, until the app closes
+    val account: Account? = null,
+    val hosting: Boolean = false, // the room runs on this phone
     val busy: Boolean = false,
     val message: String? = null,
     val room: String? = null,
@@ -90,13 +94,12 @@ data class UiState(
  * runs on the main thread except the audio callbacks.
  */
 class Intercom(private val app: Context) {
-    private class Member(val name: String, var online: Boolean, var isHost: Boolean)
+    private class Member(val name: String, val bike: String, val photo: String, var online: Boolean, var isHost: Boolean)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = app.getSharedPreferences("motocomm", Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(
         UiState(
-            server = prefs.getString("server", null) ?: BuildConfig.SERVER,
             name = prefs.getString("name", "")!!,
             duck = prefs.getBoolean("duck", true),
             duckLevel = prefs.getFloat("duckLevel", 0.25f),
@@ -104,6 +107,11 @@ class Intercom(private val app: Context) {
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
+    val accounts = Accounts(prefs).also { a -> update { copy(account = a.saved) } }
+    private val host = Host(app, scope) { if (state.value.hosting) teardown("The room stopped on this phone. Create a new one.") }
+
+    /** Address of the online server. The device test uses its own. */
+    var onlineServer = BuildConfig.SERVER
 
     private var socket: Socket? = null
     private var myId = ""
@@ -184,8 +192,9 @@ class Intercom(private val app: Context) {
 
     // ---------- Settings ----------
 
-    fun setServer(text: String) = update { copy(server = text, message = null) }
-    fun setName(text: String) = update { copy(name = text.take(24)) }
+    fun setName(text: String) { prefs.edit().putString("name", text.take(24)).apply(); update { copy(name = text.take(24), message = null) } }
+    fun rideAsGuest() = update { copy(guest = true) }
+    fun clearMessage() = update { copy(message = null) }
     fun setMicLevel(v: Float) { update { copy(micLevel = v) }; applyMicGain() }
     fun setMusicVolume(v: Float) { musicVolume = v; update { copy(musicVolume = v) }; duckMusic(snap = true) }
     fun setDuck(on: Boolean) { prefs.edit().putBoolean("duck", on).apply(); update { copy(duck = on) } }
@@ -201,46 +210,120 @@ class Intercom(private val app: Context) {
         render()
     }
 
+    // ---------- Account ----------
+
+    fun signUp(email: String, password: String, name: String, bike: String) = account("Creating your account…") { accounts.signUp(email, password, name, bike) }
+    fun logIn(email: String, password: String) = account("Logging in…") { accounts.logIn(email, password) }
+    fun google(credential: String) = account("Logging in…") { accounts.google(credential) }
+    fun saveProfile(name: String, bike: String, photo: String, done: () -> Unit) = account("Saving…") { accounts.save(name, bike, photo); done() }
+    fun resetPassword(email: String) = account("Sending…") {
+        accounts.resetPassword(email)
+        update { copy(message = "If that email has an account, a link to set a new password is on its way.") }
+    }
+    fun logOut() { accounts.logOut(); update { copy(account = null, message = null) } }
+
+    private fun account(text: String, work: suspend () -> Unit) {
+        if (state.value.busy) return
+        update { copy(busy = true, message = text) }
+        entering = scope.launch {
+            val problem = try { work(); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "$e" }
+            update { copy(busy = false, account = accounts.saved, message = problem ?: message.takeIf { it != text }) }
+        }
+    }
+
+    /** What the other riders see of me. */
+    private fun JSONObject.putProfile(): JSONObject {
+        val me = state.value.account ?: return put("name", state.value.name)
+        return put("name", me.name).put("bike", me.bike).put("photo", me.photo)
+    }
+
+    /** The online server only lets riders with an account in. Hotspot rooms have no internet to check one. */
+    private suspend fun proveLogin() {
+        if (isLocalNetwork(URI(state.value.server).host) && accounts.testServer == null || state.value.account == null) return
+        try {
+            ask("account", JSONObject().put("idToken", accounts.token()))
+        } catch (e: LoggedOut) {
+            update { copy(account = null) }
+            throw e
+        }
+    }
+
     // ---------- Joining and leaving ----------
 
-    fun create() = enter("room:create", JSONObject())
-    fun join(code: String) = enter("room:join", JSONObject().put("code", code))
+    /** Free web hosts sleep: wakes ours while the rider is still choosing. */
+    fun wakeServer() {
+        val server = onlineServer.ifEmpty { return }
+        scope.launch(Dispatchers.IO) { runCatching { httpClient(URI(server).host).newCall(okhttp3.Request.Builder().url("$server/config.json").build()).execute().close() } }
+    }
 
-    private fun enter(event: String, request: JSONObject) {
+    fun create(onThisPhone: Boolean) = enter("room:create", JSONObject()) {
+        if (!onThisPhone) return@enter online()
+        update { copy(message = "Starting the room on this phone…") }
+        host.start().also { update { copy(hosting = true) } }
+    }
+
+    /** Online rooms have 6 characters, rooms on a hotspot or router 4. [server] comes from a scanned code. */
+    fun join(code: String, server: String? = null) = enter("room:join", JSONObject().put("code", code)) {
+        when (code.length) {
+            6 -> online()
+            4 -> {
+                update { copy(message = "Looking for room $code…") }
+                findRoom(app, code) ?: server ?: throw Problem("Room $code isn't on this network. Connect to the host's hotspot or router, and check the code.")
+            }
+            else -> throw Problem("Room codes have 4 or 6 characters. Check the code with the host.")
+        }
+    }
+
+    private fun online(): String {
+        if (onlineServer.isEmpty()) throw Problem("Rooms over mobile data aren't set up yet. Use a hotspot or router.")
+        if (accounts.available && state.value.account == null) throw Problem("Log in to ride over mobile data.")
+        return onlineServer
+    }
+
+    private fun enter(event: String, request: JSONObject, find: suspend () -> String) {
         val s = state.value
         if (s.busy || s.room != null) return
-        val server = parseInvite(s.server)?.server
-        if (server == null) {
-            update { copy(message = "Enter the server address, like motocomm.example.com or 192.168.43.1:3000.") }
-            return
-        }
-        prefs.edit().putString("server", server).putString("name", s.name).apply()
-        update { copy(server = server, busy = true, message = null) }
-        connect(server)
-        request.put("name", s.name)
+        update { copy(busy = true, message = null) }
         entering = scope.launch {
-            // A sleeping free web host needs up to a minute to wake up.
-            val started = now()
-            val patience = if (isLocalNetwork(URI(server).host)) 10_000 else 75_000
-            while (socket?.connected() != true && now() - started < patience) {
-                if (patience > 10_000 && now() - started > 6000) update { copy(message = "Waiting for the server to wake up…") }
-                delay(200)
+            val problem = try {
+                val server = find()
+                update { copy(server = server, message = null) }
+                connect(server)
+                // A sleeping free web host needs up to a minute to wake up.
+                val started = now()
+                val patience = if (isLocalNetwork(URI(server).host)) 10_000 else 75_000
+                while (socket?.connected() != true && now() - started < patience) {
+                    if (patience > 10_000 && now() - started > 6000) update { copy(message = "Waiting for the server to wake up…") }
+                    delay(200)
+                }
+                proveLogin()
+                val res = ask(event, request.putProfile())
+                when {
+                    res == null -> "No answer from the room's server. Check your connection and try again."
+                    !res.optBoolean("ok") -> res.optString("reason")
+                    else -> { enterRoom(res); null }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "$e"
             }
-            val res = ask(event, request)
-            update { copy(busy = false) }
-            when {
-                res == null -> { disconnect(); update { copy(message = "No answer from $server. Check the address and your connection.") } }
-                !res.optBoolean("ok") -> { disconnect(); update { copy(message = res.optString("reason")) } }
-                else -> enterRoom(res)
-            }
+            update { copy(busy = false, message = problem) }
+            if (problem != null) giveUp()
         }
+    }
+
+    private fun giveUp() {
+        disconnect() // at worst the server holds an empty seat for two minutes
+        if (state.value.hosting) host.stopSoon()
+        update { copy(hosting = false) }
     }
 
     private var entering: Job? = null
     fun cancelEnter() {
         if (!state.value.busy) return
         entering?.cancel()
-        disconnect() // at worst the server holds an empty seat for two minutes
+        giveUp()
         update { copy(busy = false, message = null) }
     }
 
@@ -248,6 +331,11 @@ class Intercom(private val app: Context) {
     fun restore() {
         val saved = prefs.getString("seat", null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
         if (state.value.room != null || state.value.busy) return
+        if (saved.optBoolean("hosting")) { // the room ran inside the app
+            prefs.edit().remove("seat").apply()
+            update { copy(message = "The room on this phone ended because the app was closed.") }
+            return
+        }
         token = saved.getString("token")
         update { copy(server = saved.getString("server"), room = saved.getString("code"), muted = saved.optBoolean("muted")) }
         startRoom()
@@ -267,7 +355,7 @@ class Intercom(private val app: Context) {
 
     private fun saveSeat() {
         val s = state.value
-        prefs.edit().putString("seat", JSONObject().put("server", s.server).put("code", s.room).put("token", token).put("muted", s.muted).toString()).apply()
+        prefs.edit().putString("seat", JSONObject().put("server", s.server).put("code", s.room).put("token", token).put("muted", s.muted).put("hosting", s.hosting).toString()).apply()
     }
 
     private fun startRoom() {
@@ -290,7 +378,7 @@ class Intercom(private val app: Context) {
     }
 
     fun leave() {
-        socket?.emit("room:leave")
+        socket?.emit(if (state.value.hosting) "host:end" else "room:leave", JSONObject(), Ack { })
         teardown(null)
     }
 
@@ -309,7 +397,12 @@ class Intercom(private val app: Context) {
         update { copy(room = null, live = false, muted = false, locked = false, isHost = false, connected = false, riders = emptyList(), message = reason) }
         applyMicGain()
         updateTargets()
-        disconnect()
+        val s = socket
+        socket = null
+        s?.off()
+        scope.launch { delay(300); s?.disconnect() } // lets the goodbye out first
+        if (state.value.hosting) host.stopSoon()
+        update { copy(hosting = false) }
         IntercomService.sync(app)
     }
 
@@ -397,7 +490,7 @@ class Intercom(private val app: Context) {
         }
         on("room:member-joined") {
             val id = it.getString("id")
-            members[id] = Member(it.getString("name"), online = false, isHost = false)
+            members[id] = Member(it.getString("name"), it.optString("bike"), it.optString("photo"), online = false, isHost = false)
             if (state.value.live) getPeer(id).addVoice() // so they hear me while on standby
             render()
         }
@@ -453,7 +546,12 @@ class Intercom(private val app: Context) {
         val seat = token ?: return
         if (s.room == null) return
         scope.launch {
-            val res = ask("room:rejoin", JSONObject().put("code", s.room).put("token", seat).put("name", s.name)) ?: return@launch // checkLink tries again
+            suspend fun ask() = ask("room:rejoin", JSONObject().put("code", s.room).put("token", seat).putProfile())
+            var res = ask() ?: return@launch // checkLink tries again
+            if (res.optBoolean("login")) { // my seat expired, and a new one needs the login again
+                runCatching { proveLogin() }
+                res = ask() ?: return@launch
+            }
             if (state.value.room == null) return@launch
             if (!res.optBoolean("ok")) { teardown(res.optString("reason", "Lost the room.")); return@launch }
             val resumed = res.optBoolean("resumed")
@@ -474,7 +572,7 @@ class Intercom(private val app: Context) {
 
     private fun rekey(oldId: String, id: String, name: String, online: Boolean) {
         val old = members.remove(oldId)
-        members[id] = Member(name, online, old?.isHost ?: false)
+        members[id] = Member(name, old?.bike ?: "", old?.photo ?: "", online, old?.isHost ?: false)
         peers.remove(oldId)?.let { it.id = id; peers[id] = it }
         if (viaServer.remove(oldId)) viaServer.add(id)
         pcm.remove(oldId)
@@ -485,7 +583,7 @@ class Intercom(private val app: Context) {
         members.clear()
         for (i in 0 until list.length()) {
             val m = list.getJSONObject(i)
-            members[m.getString("id")] = Member(m.getString("name"), m.optBoolean("online"), m.optBoolean("isHost"))
+            members[m.getString("id")] = Member(m.getString("name"), m.optString("bike"), m.optString("photo"), m.optBoolean("online"), m.optBoolean("isHost"))
         }
     }
 
@@ -494,7 +592,7 @@ class Intercom(private val app: Context) {
     private fun checkLink() {
         val s = socket ?: return
         if (state.value.room == null) return
-        if (!s.connected()) { s.connect(); return }
+        if (!s.connected()) { s.connect(); relocate(); return }
         val asked = now()
         s.emit("link:check", arrayOf<Any>(), object : AckWithTimeout(4000) {
             override fun onSuccess(vararg args: Any?) = Unit
@@ -509,13 +607,31 @@ class Intercom(private val app: Context) {
         if (!state.value.connected) rejoin()
     }
 
+    /** The phone that hosts may have a new address, for example after switching its hotspot off and on. */
+    private var searching: Job? = null
+    private fun relocate() {
+        val s = state.value
+        val code = s.room?.takeIf { it.length == 4 } ?: return
+        if (searching?.isActive == true) return
+        searching = scope.launch {
+            val server = findRoom(app, code) ?: return@launch
+            if (state.value.room != code || state.value.connected || server == state.value.server) return@launch
+            update { copy(server = server) }
+            saveSeat()
+            connect(server)
+        }
+    }
+
     private val networkChange = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { scope.launch(Dispatchers.Main) { checkLink() } }
     }
 
     private fun httpClient(host: String): OkHttpClient {
         val b = OkHttpClient.Builder()
-        if (isLocalNetwork(host)) acceptHotspotCertificate(b)
+        if (isLocalNetwork(host)) {
+            b.socketFactory(LocalSockets(app, host))
+            acceptHotspotCertificate(b)
+        }
         return b.build()
     }
 
@@ -787,7 +903,7 @@ class Intercom(private val app: Context) {
                 isHost = members[myId]?.isHost == true,
                 riders = members.map { (id, m) ->
                     val link = if (peers[id]?.pc?.connectionState() == PeerConnectionState.CONNECTED) Link.DIRECT else if (id in viaServer) Link.SERVER else Link.CONNECTING
-                    Rider(id, m.name, m.online, m.isHost, id == myId, link, musicLevel(m.name))
+                    Rider(id, m.name, m.bike, m.photo, m.online, m.isHost, id == myId, link, musicLevel(m.name))
                 },
             )
         }
