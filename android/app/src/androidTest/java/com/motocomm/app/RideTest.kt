@@ -83,7 +83,7 @@ class RideTest {
         ui.onNodeWithText("Create room").performScrollTo()
         screenshot("3-create")
         tap("Create room")
-        wait("room on this phone", 60) { state.room != null }
+        wait("room on this phone", 60) { state.room != null && state.riders.isNotEmpty() }
         assertTrue("$state", state.hosting && state.isHost && state.room!!.length == 4)
         File(app.getExternalFilesDir(null), "room.txt").writeText("${state.room} ${state.server.substringAfterLast(':')}")
         ui.onNodeWithText("Invite").performClick()

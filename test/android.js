@@ -156,7 +156,7 @@ async function ride(browser, kind) {
   adb('install', '-r', `${APK}/androidTest/debug/app-debug-androidTest.apk`);
   const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
   let ok = true;
-  for (const kind of ONLINE ? ['online'] : ['direct', 'server', 'host', 'server', 'host', 'server', 'host', 'host', 'host'] /* TEMPORARY */) ok = await ride(browser, kind) && ok;
+  for (const kind of ONLINE ? ['online'] : ['direct', 'server', ...Array(14).fill('host')] /* TEMPORARY */) ok = await ride(browser, kind) && ok;
   await browser.close();
   process.exit(ok ? 0 : 1);
 })().catch((e) => { console.error('TEST CRASH:', e); process.exit(1); });
