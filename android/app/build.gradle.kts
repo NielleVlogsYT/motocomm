@@ -113,6 +113,11 @@ abstract class PackServer : DefaultTask() {
             into(dir)
         }
         exec.exec { workingDir(dir); commandLine(if (File.separatorChar == '\\') "npm.cmd" else "npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund") }
+        // nodejs-mobile is built without language data, so \p{…} doesn't exist there. Our routes have plain names.
+        val routes = dir.resolve("node_modules/path-to-regexp/dist/index.js")
+        val plain = routes.readText().replace("\\p{ID_Start}", "a-zA-Z").replace("\\p{ID_Continue}", "a-zA-Z0-9_")
+        check("\\p{" !in plain) { "path-to-regexp needs a new fix for nodejs-mobile" }
+        routes.writeText(plain)
         val target = out.get().asFile.apply { mkdirs() }
         ZipOutputStream(target.resolve("host.zip").outputStream().buffered()).use { zip ->
             dir.walk().filter { it.isFile && it.extension !in listOf("map", "ts", "md") }.sorted().forEach {
