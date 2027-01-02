@@ -9,7 +9,7 @@ val keystore: String? = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNo
 
 android {
     namespace = "com.motocomm.app"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         applicationId = "com.motocomm.app"

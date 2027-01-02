@@ -24,7 +24,7 @@ jobs:
       - run: npm test
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
       - run: npm run test:voice
-      - run: ONLINE=1 npm run test:voice
+      - run: ONLINE=1 node test/voice-mesh.js
 
   apk:
     runs-on: ubuntu-latest

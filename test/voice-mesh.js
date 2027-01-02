@@ -4,7 +4,8 @@
  * Needs server.key/server.crt and Playwright, which is deliberately not a
  * dependency (riders run `npm install` on Termux):
  *   npm install --no-save playwright && npx playwright install chromium
- *   npm run test:voice            (add ONLINE=1 to test the online mode)
+ *   npm run test:voice
+ *   ONLINE=1 node test/voice-mesh.js   (the online mode)
  */
 process.env.PORT = process.env.PORT || '0';
 const { chromium } = require('playwright');
