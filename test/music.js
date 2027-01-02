@@ -71,8 +71,8 @@ const hears = async (p, ms) => {
       pages.push(page);
     }
     const [a, b] = pages;
-    await a.fill('#hostName', 'A'); await a.press('#hostName', 'Enter'); await a.waitForFunction(() => state.roomCode);
-    await b.fill('#joinName', 'B'); await b.fill('#joinCode', await a.evaluate(() => state.roomCode));
+    await a.fill('#riderName', 'A'); await a.click('#createRoomBtn'); await a.waitForFunction(() => state.roomCode);
+    await b.fill('#riderName', 'B'); await b.fill('#joinCode', await a.evaluate(() => state.roomCode));
     await b.press('#joinCode', 'Enter'); await b.waitForFunction(() => state.roomCode);
     for (const p of pages) { await p.click('#voiceBtn'); await p.waitForFunction(() => state.online); }
     return pages;

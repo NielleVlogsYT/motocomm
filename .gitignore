@@ -3,3 +3,5 @@ node_modules/
 *.crt
 .session-skills.json
 .impeccable/
+android-test/
+*-debug.log

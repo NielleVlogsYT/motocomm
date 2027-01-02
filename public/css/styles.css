@@ -112,6 +112,7 @@ button { font-family: inherit; }
 .ph-skip-forward::before { content: "\e5a6"; }
 .ph-users-three::before { content: "\e68e"; }
 .ph-crown-simple::before { content: "\e616"; }
+.ph-qr-code::before { content: "\e3e6"; }
 .ph-lock-simple::before { content: "\e308"; }
 .ph-lock-open::before { content: "\e306"; }
 .ph-sign-out::before { content: "\e42a"; }
@@ -125,6 +126,10 @@ button { font-family: inherit; }
 .ph-prohibit::before { content: "\e3de"; }
 .ph-broadcast::before { content: "\e0f2"; }
 .ph-power::before { content: "\e3da"; }
+.ph-arrow-left::before { content: "\e058"; }
+.ph-camera::before { content: "\e10e"; }
+.ph-cell-signal-full::before { content: "\e142"; }
+.ph-motorcycle::before { content: "\e80a"; }
 
 /* ============ TYPO ============ */
 h1 { font-size: 1.9rem; font-weight: 800; letter-spacing: -0.5px; }
@@ -161,15 +166,15 @@ h2 .ph { color: var(--accent-text); font-size: 1.25rem; }
 
 /* ============ FORMS & BUTTONS ============ */
 label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); letter-spacing: 0.4px; }
-input[type="text"] {
+input:is([type="text"], [type="email"], [type="password"]) {
     width: 100%; min-height: var(--tap);
     background: var(--bg-elevated); color: var(--text-main);
     border: 1px solid var(--card-border); border-radius: 12px;
     padding: 12px 14px;
     letter-spacing: normal;
 }
-input[type="text"]::placeholder { color: var(--placeholder); opacity: 1; }
-input[type="text"][aria-invalid="true"] { border-color: var(--danger-text); }
+input:is([type="text"], [type="email"], [type="password"])::placeholder { color: var(--placeholder); opacity: 1; }
+input:is([type="text"], [type="email"], [type="password"])[aria-invalid="true"] { border-color: var(--danger-text); }
 .code-input {
     font-size: 1.75rem; font-weight: 800; letter-spacing: 0.55em; text-transform: uppercase;
     text-align: center; font-variant-numeric: tabular-nums;
@@ -205,7 +210,49 @@ input[type="text"][aria-invalid="true"] { border-color: var(--danger-text); }
 .status-warn { color: var(--warn); }
 
 /* ============ 5. LOBBY ============ */
-.app-header { text-align: center; padding: 14px 0 4px; }
+#lobbyScreen { position: relative; }
+.app-header { position: relative; display: grid; grid-template-columns: var(--tap) 1fr var(--tap); align-items: center; text-align: center; min-height: var(--tap); }
+.app-header h1 { grid-column: 2; }
+.app-header .avatar-btn { grid-column: 3; }
+.avatar-btn { background: #10301d; color: var(--accent-text); font-weight: 800; padding: 0; overflow: hidden; }
+#mainView, .view { display: flex; flex-direction: column; gap: 16px; }
+#mainView { margin-top: 16px; }
+#mainView:focus { outline: none; }
+
+/* The night ride fills the top of the screen and fades into the page. */
+.hero {
+    position: absolute; z-index: -1; left: 50%; transform: translateX(-50%);
+    top: calc(-20px - env(safe-area-inset-top)); width: min(100vw, 760px); aspect-ratio: 3 / 4; max-height: 78vh;
+    -webkit-mask-image: linear-gradient(#000 62%, transparent); mask-image: linear-gradient(#000 62%, transparent);
+}
+.hero video { width: 100%; height: 100%; object-fit: cover; display: block; }
+[data-view="welcome"] #mainView { padding-top: min(74vw, 42vh); }
+[data-view="connect"] #mainView { padding-top: min(44vw, 24vh); }
+[data-view="lobby"]:has(.hero:not([hidden])) #mainView { padding-top: min(30vw, 16vh); }
+.hero:not([hidden]) ~ .app-header h1, .hero:not([hidden]) ~ #mainView > .view > :is(.headline, .lead) { text-shadow: 0 1px 12px #06130a, 0 0 3px #06130a; }
+
+.headline { display: block; font-size: clamp(1.9rem, 8.4vw, 2.6rem); font-weight: 800; line-height: 1.12; letter-spacing: -0.8px; text-wrap: balance; }
+.lead { color: var(--text-muted); font-size: 0.98rem; line-height: 1.5; text-wrap: pretty; }
+.view > .lead { color: #d3dbe3; }
+.lead b { color: var(--text-main); font-weight: 600; overflow-wrap: anywhere; }
+.btn-link { background: none; border-color: transparent; color: var(--accent-text); }
+.or { text-align: center; color: var(--text-muted); font-size: 0.85rem; }
+.google-btn { display: flex; justify-content: center; color-scheme: light; min-height: 44px; }
+
+.choices { display: grid; gap: 12px; }
+@media (min-width: 760px) { .choices { grid-template-columns: repeat(3, 1fr); } }
+.choice {
+    display: flex; align-items: center; gap: 16px; min-height: 76px; padding: 14px 18px; text-align: left; cursor: pointer;
+    background: rgba(20, 28, 25, 0.86); border: 1px solid var(--card-border-strong); border-radius: var(--radius);
+    color: var(--text-muted); font-size: 0.9rem; line-height: 1.35;
+    transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+}
+.choice .ph { font-size: 2rem; color: var(--accent-text); flex: none; }
+.choice b { display: block; font-size: 1.1rem; font-weight: 800; color: var(--text-main); }
+.choice:active { transform: scale(0.98); }
+@media (hover: hover) and (pointer: fine) { .choice:hover { border-color: var(--accent-text); } }
+.photo-pick { display: flex; align-items: center; gap: 16px; position: relative; cursor: pointer; }
+.photo-pick:focus-within { outline: 3px solid var(--focus); outline-offset: 4px; border-radius: 12px; }
 .lobby-cols { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
 @media (min-width: 760px) { .lobby-cols { grid-template-columns: 1fr 1fr; } }
 
@@ -303,8 +350,11 @@ input[type="text"][aria-invalid="true"] { border-color: var(--danger-text); }
     width: 40px; height: 40px; border-radius: 50%; flex: none;
     background: rgba(29, 185, 84, 0.18); border: 1px solid rgba(29, 185, 84, 0.5);
     color: var(--accent-text); font-weight: 800; font-size: 1.05rem;
-    display: flex; align-items: center; justify-content: center;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
 }
+:is(.avatar, .avatar-btn) img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar-lg { width: 88px; height: 88px; font-size: 2.2rem; }
+.rider-bike { font-size: 0.82rem; color: var(--text-muted); overflow-wrap: anywhere; flex-basis: 100%; order: 3; }
 .rider-head {
     grid-column: 2; grid-row: 1;
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
@@ -498,3 +548,7 @@ input[type="range"]:disabled { opacity: 0.55; cursor: not-allowed; }
 .modal p b { color: var(--text-main); }
 .modal-actions { display: flex; gap: 10px; margin-top: 6px; }
 .modal-actions .btn { flex: 1; }
+
+/* ============ INSTALL (lobby) ============ */
+.install-btn { width: 100%; margin-block: 12px; text-decoration: none; }
+#iosInstallHint { margin-top: 12px; }

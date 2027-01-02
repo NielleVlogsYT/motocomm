@@ -1,0 +1,15 @@
+rules_version = '2';
+// A rider's profile can only be read and changed by that rider.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      function mine() { return request.auth != null && request.auth.uid == uid; }
+      allow read, delete: if mine();
+      allow create, update: if mine()
+        && request.resource.data.keys().hasOnly(['name', 'bike', 'photo'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 24
+        && request.resource.data.bike is string && request.resource.data.bike.size() <= 40
+        && request.resource.data.photo is string && request.resource.data.photo.size() <= 30000;
+    }
+  }
+}

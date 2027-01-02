@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#0e1116">
-    <meta name="description" content="MotoComm — offline group intercom for motorcycle riders. Create a room on your local WiFi hotspot, share the 4-letter code, and talk. No internet required.">
-    <title>MotoComm — Offline Rider Intercom</title>
+    <meta name="description" content="MotoComm: group intercom for motorcycle riders. Create a room, share the code, and talk. Works online or over a hotspot with no internet.">
+    <title>MotoComm — Rider Intercom</title>
     <link rel="stylesheet" href="/css/styles.css">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
@@ -13,8 +13,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="MotoComm">
-    <!-- iOS home-screen icons must be PNG; until one ships, iOS falls back to a page snapshot -->
-    <link rel="apple-touch-icon" href="/icons/icon.svg">
+    <link rel="apple-touch-icon" href="/icons/icon-180.png">
 </head>
 <body>
 <a class="skip-link" id="skipLink" href="#mainView">Skip to content</a>
@@ -22,49 +21,122 @@
 <div class="container">
 
     <!-- ================= LOBBY ================= -->
-    <section id="lobbyScreen" aria-labelledby="lobbyTitle">
+    <section id="lobbyScreen" data-view="lobby" aria-labelledby="lobbyTitle">
+        <div class="hero" id="hero" aria-hidden="true">
+            <video id="heroVideo" poster="/media/night-ride.jpg" muted loop playsinline preload="none"></video>
+        </div>
         <header class="app-header">
+            <button id="backBtn" type="button" class="icon-btn" aria-label="Back" hidden><i class="ph ph-arrow-left" aria-hidden="true"></i></button>
             <h1 id="lobbyTitle" tabindex="-1">Moto<span>Comm</span></h1>
-            <p class="tagline">Offline group intercom — no internet, no accounts</p>
+            <button id="profileBtn" type="button" class="icon-btn avatar-btn" aria-label="Your profile" hidden></button>
         </header>
 
-        <p class="net-hint">
-            <i class="ph ph-wifi-high" aria-hidden="true"></i>
-            <span>Everyone joins the <b>same WiFi hotspot</b>, then opens <b id="serverUrl">this address</b> in a browser.<span id="loopbackNote"></span> Nothing leaves your network.</span>
-        </p>
-
         <main id="mainView" tabindex="-1">
-            <div class="lobby-cols">
-                <form id="createForm" class="card" aria-labelledby="createHeading" novalidate>
-                    <h2 id="createHeading"><i class="ph ph-broadcast" aria-hidden="true"></i> Start a room</h2>
-                    <div class="slider-row">
-                        <label for="hostName">Your name</label>
-                        <input type="text" id="hostName" maxlength="24" placeholder="e.g. Dennes" autocomplete="nickname" enterkeyhint="go">
-                    </div>
-                    <button id="createRoomBtn" type="submit" class="btn btn-primary btn-xl">
-                        <i class="ph ph-users-three" aria-hidden="true"></i> Create room
-                    </button>
-                </form>
-
-                <form id="joinForm" class="card" aria-labelledby="joinHeading" novalidate>
-                    <h2 id="joinHeading"><i class="ph ph-plus" aria-hidden="true"></i> Join a room</h2>
-                    <div class="slider-row">
-                        <label for="joinCode">Room code (4 characters)</label>
-                        <input type="text" id="joinCode" class="code-input" maxlength="4"
-                               placeholder="····" inputmode="text" autocapitalize="characters"
-                               autocomplete="off" spellcheck="false" enterkeyhint="go" aria-describedby="codeHint">
-                        <span id="codeHint" class="sr-only">Type the four-character code the host shared with you. Codes never contain 0, 1, O, I or L.</span>
-                    </div>
-                    <div class="slider-row">
-                        <label for="joinName">Your name</label>
-                        <input type="text" id="joinName" maxlength="24" placeholder="e.g. Marco" autocomplete="nickname" enterkeyhint="go">
-                    </div>
-                    <button id="joinRoomBtn" type="submit" class="btn btn-primary btn-xl">
-                        <i class="ph ph-sign-out" aria-hidden="true"></i> Join room
-                    </button>
-                </form>
+            <!-- Logged out -->
+            <div class="view" id="view-welcome" hidden>
+                <h2 class="headline">Ride together.<br>Talk the whole way.</h2>
+                <p class="lead">Clear group voice for up to 6 riders, helmet to helmet, with shared music.</p>
+                <button id="signUpBtn" type="button" class="btn btn-primary btn-xl">Create account</button>
+                <button id="logInBtn" type="button" class="btn btn-xl">Log in</button>
             </div>
+
+            <!-- Create account or log in -->
+            <form class="view card" id="view-auth" novalidate hidden>
+                <h2 id="authTitle" tabindex="-1"></h2>
+                <div id="googleBtn" class="google-btn" hidden></div>
+                <p id="authOr" class="or" hidden>or with your email</p>
+                <div class="slider-row" id="authNameRow">
+                    <label for="authName">Your name</label>
+                    <input type="text" id="authName" maxlength="24" autocomplete="nickname">
+                </div>
+                <div class="slider-row" id="authBikeRow">
+                    <label for="authBike">Motorcycle (optional)</label>
+                    <input type="text" id="authBike" maxlength="40" placeholder="e.g. Honda Click 125" autocomplete="off">
+                </div>
+                <div class="slider-row">
+                    <label for="authEmail">Email</label>
+                    <input type="email" id="authEmail" autocomplete="username" inputmode="email">
+                </div>
+                <div class="slider-row">
+                    <label for="authPassword">Password</label>
+                    <input type="password" id="authPassword" minlength="6" enterkeyhint="go">
+                </div>
+                <button id="authSubmit" type="submit" class="btn btn-primary btn-xl"></button>
+                <button id="forgotBtn" type="button" class="btn btn-link">Forgot password?</button>
+                <button id="authSwitch" type="button" class="btn btn-link"></button>
+            </form>
+
+            <!-- Logged in -->
+            <div class="view" id="view-connect" hidden>
+                <h2 class="headline" id="welcomeBack"></h2>
+                <p class="lead">How are you connecting?</p>
+                <div class="choices">
+                    <button type="button" class="choice" data-via="hotspot"><i class="ph ph-broadcast" aria-hidden="true"></i><span><b>Hotspot</b>One phone shares its connection</span></button>
+                    <button type="button" class="choice" data-via="router"><i class="ph ph-wifi-high" aria-hidden="true"></i><span><b>Router</b>Everyone is on the same Wi-Fi</span></button>
+                    <button type="button" class="choice" data-via="mobile"><i class="ph ph-cell-signal-full" aria-hidden="true"></i><span><b>Mobile data</b>Stay connected at any distance</span></button>
+                </div>
+            </div>
+
+            <!-- Create or join -->
+            <div class="view" id="view-lobby" hidden>
+                <p class="net-hint" id="viaHint" hidden><i class="ph" aria-hidden="true"></i><span></span></p>
+                <div class="slider-row" id="riderNameRow">
+                    <label for="riderName">Your name</label>
+                    <input type="text" id="riderName" maxlength="24" placeholder="e.g. Marco" autocomplete="nickname">
+                </div>
+                <div class="lobby-cols">
+                    <form id="joinForm" class="card" aria-labelledby="joinHeading" novalidate>
+                        <h2 id="joinHeading"><i class="ph ph-sign-out" aria-hidden="true"></i> Join a room</h2>
+                        <div class="slider-row">
+                            <label for="joinCode">Room code</label>
+                            <input type="text" id="joinCode" class="code-input" maxlength="6"
+                                   placeholder="······" inputmode="text" autocapitalize="characters"
+                                   autocomplete="off" spellcheck="false" enterkeyhint="go" aria-describedby="codeHint">
+                            <span id="codeHint" class="sr-only">Type the 4 or 6 character code the host shared with you. Codes never contain 0, 1, O, I or L.</span>
+                        </div>
+                        <button id="joinRoomBtn" type="submit" class="btn btn-primary btn-xl">Join room</button>
+                    </form>
+                    <form id="createForm" class="card" aria-labelledby="createHeading" novalidate>
+                        <h2 id="createHeading"><i class="ph ph-users-three" aria-hidden="true"></i> Start a room</h2>
+                        <p class="lead">You get a code to share with your riders.</p>
+                        <button id="createRoomBtn" type="submit" class="btn btn-xl">Create room</button>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Profile -->
+            <form class="view card" id="view-profile" novalidate hidden>
+                <h2 id="profileTitle" tabindex="-1">Your profile</h2>
+                <label class="photo-pick" for="profilePhoto">
+                    <span class="avatar avatar-lg" id="profileAvatar" aria-hidden="true"></span>
+                    <span class="btn btn-sm"><i class="ph ph-camera" aria-hidden="true"></i> Choose photo</span>
+                    <input type="file" id="profilePhoto" class="file-input" accept="image/*">
+                </label>
+                <div class="slider-row">
+                    <label for="profileName">Your name</label>
+                    <input type="text" id="profileName" maxlength="24" autocomplete="nickname">
+                </div>
+                <div class="slider-row">
+                    <label for="profileBike">Motorcycle</label>
+                    <input type="text" id="profileBike" maxlength="40" placeholder="e.g. Honda Click 125" autocomplete="off">
+                </div>
+                <p class="lead">Email: <b id="profileEmail"></b></p>
+                <button type="submit" class="btn btn-primary btn-xl">Save</button>
+                <button id="logOutBtn" type="button" class="btn btn-link">Log out</button>
+            </form>
+
             <p id="lobbyStatus" class="status-line" role="status" aria-live="polite"></p>
+
+            <a id="openAppLink" class="btn install-btn" hidden>
+                <i class="ph ph-motorcycle" aria-hidden="true"></i> Use the Android app
+            </a>
+            <button id="installBtn" type="button" class="btn install-btn" hidden>
+                <i class="ph ph-plus" aria-hidden="true"></i> Install MotoComm on this phone
+            </button>
+            <p id="iosInstallHint" class="net-hint" hidden>
+                <i class="ph ph-plus" aria-hidden="true"></i>
+                <span>To install on iPhone, tap <b>Share</b>, then <b>Add to Home Screen</b>. For rides with the screen off, stay in <b>Safari</b>: iPhones cut the microphone of installed web apps in the background.</span>
+            </p>
         </main>
     </section>
 
@@ -244,6 +316,7 @@
 <!-- Invite QR encoder — vendored single file (MIT, Kazuhiko Arase), no build step.
      Defines the global `qrcode()`. Payload is pure ASCII (origin + room code). -->
 <script src="/js/qrcode.js"></script>
+<script src="/js/account.js"></script>
 <script>
     'use strict';
 
@@ -297,7 +370,7 @@
             const url = new URL(location.href);
             if (code) url.searchParams.set('room', code);
             else url.searchParams.delete('room');
-            history.replaceState(null, '', url);
+            history.replaceState(history.state, '', url);
         } catch { /* very old browser — the code chip still shows the code */ }
     }
     // Hydrate a saved session BEFORE the socket's 'connect' can fire (this
@@ -541,7 +614,7 @@
         const inviteUrl = `${location.origin}/?room=${state.roomCode}`;
         try {
             await navigator.clipboard.writeText(inviteUrl);
-            announce(`Invite link copied (${state.roomCode}) — anyone on the hotspot can open it to join.`);
+            announce(`Invite link copied (${state.roomCode}) — anyone who can reach this address can open it to join.`);
             return true;
         } catch {
             announce('Copy failed — code is ' + state.roomCode);
@@ -628,10 +701,6 @@
     // ======================================================
     // LOBBY
     // ======================================================
-    $('serverUrl').textContent = `https://${location.host}`;
-    if (/^(localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(location.hostname)) {
-        $('loopbackNote').textContent = ` On other phones, replace 127.0.0.1 with this device's WiFi IP.`;
-    }
     const lobbyStatus = $('lobbyStatus');
     function setLobbyStatus(text, isError) {
         lobbyStatus.textContent = text || '';
@@ -641,40 +710,210 @@
         if (lobbyStatus.classList.contains('status-error')) setLobbyStatus('');
     }
 
+    // On a hotspot server there is no internet to log in with: riders are
+    // guests with a name, and the page opens on create/join.
+    let online = false;
+    let accounts = false;
+    const VIEWS = ['welcome', 'auth', 'connect', 'lobby', 'profile'];
+    const homeView = () => (!accounts ? 'lobby' : Account.me ? 'connect' : 'welcome');
+
+    const heroVideo = $('heroVideo');
+    const calm = matchMedia('(prefers-reduced-motion: reduce)');
+    function showView(view, push = true) {
+        for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
+        $('lobbyScreen').dataset.view = view;
+        const home = view === homeView();
+        $('backBtn').hidden = home;
+        $('hero').hidden = !(home || (view === 'lobby' && !accounts));
+        $('profileBtn').hidden = !accounts || !Account.me || view === 'profile';
+        if (state.roomCode || $('hero').hidden || calm.matches) heroVideo.pause();
+        else {
+            if (!heroVideo.src) heroVideo.src = '/media/night-ride.mp4';
+            heroVideo.play().catch(() => {}); // battery saver: the picture stays
+        }
+        $('riderNameRow').hidden = accounts;
+        if (Account.me) drawAvatar($('profileBtn'), Account.me);
+        $('welcomeBack').textContent = Account.me ? `Welcome back, ${Account.me.name}` : '';
+        setLobbyStatus('');
+        if (push) { history.pushState({ view }, ''); window.scrollTo(0, 0); }
+    }
+    window.addEventListener('popstate', (e) => {
+        if (state.roomCode) { history.pushState(history.state, '', `?room=${state.roomCode}`); $('leaveBtn').click(); return; }
+        if (!VIEWS.includes(e.state && e.state.view)) return;
+        const allowed = accounts && !Account.me ? ['welcome', 'auth'] : !accounts ? ['lobby'] : ['connect', 'lobby', 'profile'];
+        showView(allowed.includes(e.state.view) ? e.state.view : homeView(), false);
+    });
+    $('backBtn').addEventListener('click', () => showView(homeView()));
+
+    /** Photo, or the first letter of the name. */
+    function drawAvatar(el, { name, photo }) {
+        el.textContent = photo ? '' : (name || '?').trim().charAt(0).toUpperCase();
+        if (!photo) return;
+        const img = document.createElement('img');
+        img.src = photo;
+        img.alt = '';
+        el.appendChild(img);
+    }
+
+    /** Runs a form's request once at a time, with its error in the status line. */
+    async function busy(text, work) {
+        if (lobbyStatus.dataset.busy) return;
+        lobbyStatus.dataset.busy = '1';
+        setLobbyStatus(text);
+        try { await work(); } catch (e) { setLobbyStatus(e.message, true); }
+        delete lobbyStatus.dataset.busy;
+    }
+
+    // ---------- Create account, log in ----------
+    let signingUp = true;
+    function showAuth(signUp) {
+        signingUp = signUp;
+        $('authTitle').textContent = signUp ? 'Create your account' : 'Welcome back';
+        $('authSubmit').textContent = signUp ? 'Create account' : 'Log in';
+        $('authSwitch').textContent = signUp ? 'I already have an account' : 'Create an account';
+        $('authNameRow').hidden = $('authBikeRow').hidden = !signUp;
+        $('forgotBtn').hidden = signUp;
+        $('authPassword').autocomplete = signUp ? 'new-password' : 'current-password';
+        showView('auth');
+        $('authTitle').focus({ preventScroll: true });
+        loadGoogle();
+    }
+    $('signUpBtn').addEventListener('click', () => showAuth(true));
+    $('logInBtn').addEventListener('click', () => showAuth(false));
+    $('authSwitch').addEventListener('click', () => showAuth(!signingUp));
+
+    function loggedIn() {
+        // Straight on to the room from an invite link.
+        showView($('joinCode').value ? 'lobby' : 'connect');
+        if ($('joinCode').value) setLobbyStatus(`Room ${$('joinCode').value} from your link. Tap Join room.`);
+    }
+    $('view-auth').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = $('authName').value.trim(), email = $('authEmail').value.trim(), password = $('authPassword').value;
+        if (signingUp && !name) { setLobbyStatus('Enter your name.', true); $('authName').focus(); return; }
+        if (!email || !password) { setLobbyStatus('Enter your email and password.', true); return; }
+        busy(signingUp ? 'Creating your account…' : 'Logging in…', async () => {
+            if (signingUp) await Account.signUp(email, password, { name, bike: $('authBike').value.trim() });
+            else await Account.logIn(email, password);
+            $('authPassword').value = '';
+            loggedIn();
+        });
+    });
+    $('forgotBtn').addEventListener('click', () => {
+        const email = $('authEmail').value.trim();
+        if (!email) { setLobbyStatus('Enter your email first.', true); $('authEmail').focus(); return; }
+        busy('Sending…', async () => { await Account.resetPassword(email); setLobbyStatus('If that email has an account, a link to set a new password is on its way.'); });
+    });
+
+    let googleClientId = '';
+    function loadGoogle() {
+        if (!googleClientId || $('googleBtn').childElementCount) return;
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.onload = () => {
+            google.accounts.id.initialize({
+                client_id: googleClientId,
+                callback: ({ credential }) => busy('Logging in…', async () => { await Account.google(credential); loggedIn(); }),
+            });
+            google.accounts.id.renderButton($('googleBtn'), { theme: 'filled_black', size: 'large', shape: 'pill', width: 280 });
+            $('googleBtn').hidden = $('authOr').hidden = false;
+        };
+        document.head.appendChild(script); // blocked or offline: email still works
+    }
+
+    // ---------- Profile ----------
+    let newPhoto = '';
+    $('profileBtn').addEventListener('click', () => {
+        const me = Account.me;
+        newPhoto = me.photo;
+        $('profileName').value = me.name;
+        $('profileBike').value = me.bike;
+        $('profileEmail').textContent = me.email;
+        drawAvatar($('profileAvatar'), me);
+        showView('profile');
+        $('profileTitle').focus({ preventScroll: true });
+    });
+    $('profilePhoto').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (file) busy('', async () => {
+            newPhoto = await Account.shrinkPhoto(file).catch(() => { throw new Error('That photo can\u2019t be used. Try another one.'); });
+            drawAvatar($('profileAvatar'), { photo: newPhoto });
+        });
+    });
+    $('view-profile').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = $('profileName').value.trim();
+        if (!name) { setLobbyStatus('Enter your name.', true); return; }
+        busy('Saving…', async () => {
+            await Account.saveProfile({ name, bike: $('profileBike').value.trim(), photo: newPhoto });
+            showView('connect');
+            setLobbyStatus('Profile saved.');
+        });
+    });
+    $('logOutBtn').addEventListener('click', () => { Account.logOut(); showView('welcome'); });
+
+    // ---------- Choosing the connection ----------
+    const LOCAL_HINT = (through) => `In the browser this works while the ${through} has internet. Without internet, an Android phone starts the room in the MotoComm app: connect to the same ${through} and scan the code on its screen.`;
+    const VIA = {
+        hotspot: ['ph-broadcast', 'Connect this phone to the hotspot first. ' + LOCAL_HINT('hotspot')],
+        router: ['ph-wifi-high', 'Connect this phone to the router\u2019s Wi-Fi first. ' + LOCAL_HINT('router')],
+        mobile: ['ph-cell-signal-full', 'Works anywhere with a signal, however far apart you ride.'],
+    };
+    for (const b of document.querySelectorAll('.choice')) b.addEventListener('click', () => {
+        const [icon, text] = VIA[b.dataset.via];
+        $('viaHint').hidden = false;
+        $('viaHint').querySelector('i').className = `ph ${icon}`;
+        $('viaHint').querySelector('span').textContent = text;
+        showView('lobby');
+        $('joinCode').focus({ preventScroll: true });
+    });
+
+    // ---------- Create and join ----------
+    const NAME_KEY = 'motocomm.name';
+    try { $('riderName').value = localStorage.getItem(NAME_KEY) || ''; } catch { /* private mode */ }
+
+    /** Who I am in the room. */
+    function myProfile() {
+        if (accounts) return { name: Account.me.name, bike: Account.me.bike, photo: Account.me.photo };
+        try { localStorage.setItem(NAME_KEY, $('riderName').value.trim()); } catch { /* private mode */ }
+        return { name: $('riderName').value };
+    }
+    const ask = (event, data) => new Promise((resolve, reject) => {
+        socket.timeout(15000).emit(event, data, (err, res) => (err
+            ? reject(new Error(online ? 'No answer from the server. Check your internet. On a ride without internet, scan the code on the host\u2019s phone.' : 'No answer. Check that you are on the host\u2019s hotspot or Wi-Fi.'))
+            : resolve(res)));
+    });
+    async function proveLogin() {
+        if (accounts) await ask('account', { idToken: await Account.token() });
+    }
+    async function requestRoom(event, data) {
+        await proveLogin();
+        const profile = myProfile();
+        state.myName = profile.name;
+        const res = await ask(event, { ...data, ...profile });
+        if (!res.ok) throw new Error(res.reason);
+        enterRoom(res);
+        setLobbyStatus('');
+    }
+
     $('createForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        state.myName = $('hostName').value;
-        $('hostName').removeAttribute('aria-invalid');
-        setLobbyStatus('Creating room…');
-        socket.emit('room:create', { name: state.myName }, (res) => {
-            if (!res.ok) { setLobbyStatus(res.reason, true); return; }
-            enterRoom(res);
-            setLobbyStatus('');
-        });
+        busy('Creating room…', () => requestRoom('room:create', {}));
     });
 
     $('joinForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const joinCode = $('joinCode');
         const code = joinCode.value.trim();
-        state.myName = $('joinName').value;
-        if (code.length < 4) {
-            setLobbyStatus('Enter the full 4-character code.', true);
-            joinCode.setAttribute('aria-invalid', 'true');
-            joinCode.focus();
-            return;
-        }
+        const wrong = (text) => { setLobbyStatus(text, true); joinCode.setAttribute('aria-invalid', 'true'); joinCode.focus(); };
+        if (online && code.length === 4) { wrong('A 4-letter code is a room without internet. Connect to the host\u2019s hotspot or router, then scan the code on their phone.'); return; }
+        if (code.length !== (online ? 6 : 4)) { wrong(`Enter the ${online ? 6 : 4} characters of the room code.`); return; }
         joinCode.removeAttribute('aria-invalid');
-        setLobbyStatus('Joining…');
-        socket.emit('room:join', { code, name: state.myName }, (res) => {
-            if (!res.ok) {
-                setLobbyStatus(res.reason, true);
-                if (/code|locked|ended/i.test(res.reason || '')) joinCode.setAttribute('aria-invalid', 'true');
-                return;
-            }
-            enterRoom(res);
-            setLobbyStatus('');
-        });
+        busy('Joining…', () => requestRoom('room:join', { code }).catch((err) => {
+            if (/code|locked|ended/i.test(err.message)) joinCode.setAttribute('aria-invalid', 'true');
+            throw err;
+        }));
     });
 
     // Uppercase + strip odd characters as the user types the code
@@ -683,22 +922,28 @@
         e.target.removeAttribute('aria-invalid');
         clearLobbyError();
     });
-    $('hostName').addEventListener('input', clearLobbyError);
-    $('joinName').addEventListener('input', clearLobbyError);
+    for (const input of document.querySelectorAll('#lobbyScreen input')) input.addEventListener('input', clearLobbyError);
 
-    // Shared link (?room=ABCD): pre-fill the code and park the cursor in the
-    // name field. Typing the name stays the one deliberate step, so opening
-    // a link by accident never silently joins a room. Skipped when a saved
-    // session is restoring us into a room already.
+    // Shared link (?room=ABCD): pre-fill the code. Joining stays the one
+    // deliberate step, so opening a link by accident never silently joins a
+    // room. Skipped when a saved session is restoring us into a room already.
     const linkRoom = (() => {
         try { return new URLSearchParams(location.search).get('room') || ''; }
         catch { return ''; }
-    })().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
-    if (linkRoom && !state.roomCode) {
-        $('joinCode').value = linkRoom;
-        setLobbyStatus(`Room ${linkRoom} from your link — enter your name and join.`);
-        $('joinName').focus({ preventScroll: true });
-    }
+    })().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (linkRoom && !state.roomCode) $('joinCode').value = linkRoom;
+
+    const ready = fetch('/config.json').then((r) => r.json()).catch(() => ({})).then((config) => {
+        online = !!config.online;
+        accounts = !!config.firebase;
+        if (accounts) { Account.setup(config.firebase); googleClientId = config.firebase.googleClientId; }
+        const view = linkRoom && Account.me ? 'lobby' : homeView();
+        history.replaceState({ view }, '');
+        if (state.roomCode) return showView(view, false);
+        showView(view, false);
+        if (linkRoom && view === 'welcome') setLobbyStatus(`Create an account or log in to join room ${linkRoom}.`);
+        else if (linkRoom) setLobbyStatus(accounts || $('riderName').value ? `Room ${linkRoom} from your link. Tap Join room.` : `Room ${linkRoom} from your link. Enter your name and join.`);
+    });
 
     // ======================================================
     // ROOM LIFECYCLE
@@ -710,13 +955,14 @@
         state.hostId = res.hostId;
         state.locked = res.locked;
         state.isHost = res.hostId === state.myId;
-        state.members = new Map(res.members.map((m) => [m.id, { name: m.name, online: !!m.online, isHost: m.isHost }]));
+        state.members = new Map(res.members.map((m) => [m.id, { name: m.name, bike: m.bike, photo: m.photo, online: !!m.online, isHost: m.isHost }]));
 
         saveSession();      // survives a refresh; wiped by teardown below
         syncRoomUrl(res.code);
         $('roomCodeText').textContent = res.code;
         $('lobbyScreen').hidden = true;
         $('roomScreen').hidden = false;
+        heroVideo.pause();
         $('skipLink').href = '#roomMain';
         document.title = `MotoComm — Room ${res.code}`;
         renderRoom();
@@ -748,9 +994,10 @@
         if (micGainNode) micGainNode.gain.value = $('micGain').value;
         $('roomScreen').hidden = true;
         $('lobbyScreen').hidden = false;
+        showView('lobby', false);
         $('skipLink').href = '#mainView';
         $('connBanner').hidden = true;
-        document.title = 'MotoComm — Offline Rider Intercom';
+        document.title = 'MotoComm — Rider Intercom';
         $('muteBtn').hidden = true;
         $('muteBtn').setAttribute('aria-pressed', 'false');
         $('muteBtn').innerHTML = '<i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic';
@@ -797,8 +1044,8 @@
     // ======================================================
     // SERVER EVENTS
     // ======================================================
-    socket.on('room:member-joined', ({ id, name }) => {
-        state.members.set(id, { name, online: false, isHost: false });
+    socket.on('room:member-joined', ({ id, name, bike, photo }) => {
+        state.members.set(id, { name, bike, photo, online: false, isHost: false });
         // I'm live and a rider joined: open the audio path immediately so they
         // hear the intercom while on standby (they answer recvonly). Without
         // this, a late joiner has no peer at all until they tap GO LIVE.
@@ -858,7 +1105,7 @@
     socket.on('room:member-rejoined', ({ oldId, id, name, online }) => {
         const m = state.members.get(oldId);
         state.members.delete(oldId);
-        state.members.set(id, m ? { name, online: !!online, isHost: m.isHost } : { name, online: !!online, isHost: false });
+        state.members.set(id, { bike: '', photo: '', isHost: false, ...m, name, online: !!online });
         const w = state.peers.get(oldId);
         if (w) {
             state.peers.delete(oldId);
@@ -876,7 +1123,7 @@
     socket.on('room:host-changed', ({ newHostId, members }) => {
         state.hostId = newHostId;
         state.isHost = newHostId === state.myId;
-        state.members = new Map(members.map((m) => [m.id, { name: m.name, online: !!m.online, isHost: m.isHost }]));
+        state.members = new Map(members.map((m) => [m.id, { name: m.name, bike: m.bike, photo: m.photo, online: !!m.online, isHost: m.isHost }]));
         renderRoom();
         const h = state.members.get(newHostId);
         announce(`${h ? h.name : 'A rider'} is now the host.`);
@@ -1018,7 +1265,14 @@
 
     socket.on('connect', () => {
         if (!state.roomCode || !state.rejoinToken) return; // first connect / lobby
-        socket.emit('room:rejoin', { code: state.roomCode, token: state.rejoinToken, name: state.myName }, (res) => {
+        const seat = { code: state.roomCode, token: state.rejoinToken, name: state.myName };
+        const back = async (res) => {
+            // The seat expired, and a new one needs the login again.
+            if (res.login) {
+                await ready;
+                await proveLogin().catch(() => {});
+                res = await ask('room:rejoin', { ...seat, ...myProfile() }).catch((e) => ({ ok: false, reason: e.message }));
+            }
             if (!res.ok) { teardown(res.reason || 'Lost the room.'); return; }
             // Seat expired: the others already closed their side and now see a
             // new rider, so the old peer connections are useless.
@@ -1031,7 +1285,8 @@
             updateVoiceButton();
             if (resumeLive) { resumeLive = false; setMuted(state.muted); if (!state.online) goLiveAgain(); }
             announce('Connection restored — you are back in the room.');
-        });
+        };
+        socket.emit('room:rejoin', seat, back);
     });
 
     // ======================================================
@@ -1088,7 +1343,7 @@
             const avatar = document.createElement('span');
             avatar.className = 'avatar';
             avatar.setAttribute('aria-hidden', 'true');
-            avatar.textContent = (m.name || '?').trim().charAt(0).toUpperCase();
+            drawAvatar(avatar, m);
 
             const head = document.createElement('div');
             head.className = 'rider-head';
@@ -1105,6 +1360,12 @@
                 m.online ? 'ph-speaker-high' : null, m.online ? 'Live' : 'Standby'));
 
             head.appendChild(name);
+            if (m.bike) {
+                const bike = document.createElement('span');
+                bike.className = 'rider-bike';
+                bike.textContent = m.bike;
+                head.appendChild(bike);
+            }
             head.appendChild(badges);
             li.appendChild(avatar);
             li.appendChild(head);
@@ -1780,7 +2041,7 @@
         roomStatus.classList.toggle('status-warn', waiting.length > 0);
         roomStatus.textContent = !others.length ? 'Live — waiting for other riders'
             : waiting.length ? `Live — connecting voice to ${waiting.map(([, m]) => m.name).join(', ')}…`
-            : `Live — everyone in the room can hear you${viaServer.size ? ' (through the host phone)' : ''}`;
+            : `Live — everyone in the room can hear you${viaServer.size ? ' (through the server)' : ''}`;
     }
 
     voiceBtn.addEventListener('click', async () => {
@@ -2031,9 +2292,30 @@
     localAudioPlayer.addEventListener('play', setPlayIcon);
     localAudioPlayer.addEventListener('pause', setPlayIcon);
 
+    // ---------- PWA: install button ----------
+    const installed = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone;
+    $('iosInstallHint').hidden = !IS_IOS || !!installed;
+    // Opens the Android app with this server and room filled in, or its download page without the app.
+    if (/Android/.test(navigator.userAgent)) {
+        const invite = new URLSearchParams({ server: location.origin, room: linkRoom });
+        const download = encodeURIComponent('https://github.com/NielleVlogsYT/motocomm/releases/latest');
+        $('openAppLink').href = `intent://join?${invite}#Intent;scheme=motocomm;package=com.motocomm.app;S.browser_fallback_url=${download};end`;
+        $('openAppLink').hidden = false;
+    }
+    let installPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        installPrompt = e;
+        $('installBtn').hidden = false;
+    });
+    $('installBtn').addEventListener('click', () => {
+        $('installBtn').hidden = true; // a prompt works only once
+        installPrompt.prompt();
+    });
+
     // ---------- PWA: service worker (app-shell cache for instant loads) ----------
     // Fails quietly on self-signed origins Chrome opened via "proceed anyway";
-    // works once the cert is trusted on the phone, or in the WebView wrapper.
+    // works once the cert is trusted on the phone, and always online.
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
             navigator.serviceWorker.register('/sw.js').catch((err) => {

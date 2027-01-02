@@ -1,7 +1,7 @@
 /* MotoComm service worker — PWA-lite app-shell cache.
  *
  * Strategy:
- *   - Navigations (index.html): network-first, falling back to the cached
+ *   - Navigations (index.html) and config.json: network-first, falling back to the cached
  *     shell when the server is restarting or briefly unreachable mid-ride.
  *   - Same-origin statics (css, fonts, icons, manifest): cache-first,
  *     filled on first use.
@@ -12,17 +12,21 @@
  *
  * NOTE: Chrome refuses service worker registration on a self-signed origin
  * reached via "proceed anyway" — registration fails quietly there. It works
- * once the cert is trusted on the phone, or in the planned WebView wrapper.
+ * once the cert is trusted on the phone, and always on the online server.
  */
-const CACHE_VERSION = 'motocomm-v1.5.5';
+const CACHE_VERSION = 'motocomm-v2.1.0';
 const APP_SHELL = [
   '/',
   '/css/styles.css',
   '/js/qrcode.js',
   '/js/pcm-worklet.js',
+  '/js/account.js',
+  '/config.json',
+  '/media/night-ride.jpg',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-maskable.svg',
+  '/icons/icon-192.png',
   '/fonts/poppins-400.woff2',
   '/fonts/poppins-600.woff2',
   '/fonts/poppins-800.woff2',
@@ -52,15 +56,18 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/socket.io/')) return; // signaling — never cache
 
-  if (req.mode === 'navigate') {
+  if (url.pathname.endsWith('.mp4')) return; // phones fetch video in parts, which the cache can't hold
+
+  if (req.mode === 'navigate' || url.pathname === '/config.json') {
+    const key = req.mode === 'navigate' ? '/' : '/config.json';
     event.respondWith(
       fetch(req)
         .then((res) => {
           const copy = res.clone();
-          caches.open(CACHE_VERSION).then((cache) => cache.put('/', copy));
+          caches.open(CACHE_VERSION).then((cache) => cache.put(key, copy));
           return res;
         })
-        .catch(() => caches.match('/'))
+        .catch(() => caches.match(key))
     );
     return;
   }

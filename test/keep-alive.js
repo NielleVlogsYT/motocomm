@@ -43,7 +43,7 @@ const PORT = 20000 + Math.floor(Math.random() * 20000);
     return page;
   }
   const enter = async (p) => {
-    await p.fill('#hostName', 'A'); await p.press('#hostName', 'Enter');
+    await p.fill('#riderName', 'A'); await p.click('#createRoomBtn');
     await p.waitForFunction(() => state.roomCode); await sleep(500);
   };
   const playing = (p) => p.evaluate(async () => {

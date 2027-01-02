@@ -1,4 +1,5 @@
 const express = require('express');
+const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
@@ -7,11 +8,22 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { startRelay } = require('./turn-relay');
+const { accountId } = require('./accounts');
+const { answerRoomSearches } = require('./find-room');
+const config = require(process.env.CONFIG_FILE || './config.json'); // public values: the apps get them too
 
 const app = express();
 
 // ---------- Room state ----------
 const MAX_ROOM_SIZE = 6;
+// ONLINE=1: reachable over the internet, behind a host that handles HTTPS.
+// Otherwise: a phone or PC on the riders' own hotspot, with its own certificate.
+const ONLINE = process.env.ONLINE === '1';
+// Online, riders have accounts. On a hotspot there is no internet to check them with.
+const ACCOUNTS = ONLINE && !!config.firebase.projectId;
+// Anyone can reach an online server, so its codes are too long to guess.
+const CODE_LENGTH = ONLINE ? 6 : 4;
+const MAX_WRONG_CODES = 10; // per connection
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I/L/O/0/1 (shout-proof)
 // How long a disconnected rider's seat (and voice mesh) is held while their
 // phone has the screen off / is in a tunnel. Rebindable in tests.
@@ -20,15 +32,20 @@ const graceEnv = parseInt(process.env.REJOIN_GRACE_MS, 10);
 const REJOIN_GRACE_MS = Number.isFinite(graceEnv) ? Math.max(0, graceEnv) : 120000;
 const rooms = new Map(); // code -> { code, hostId, locked, members: Map<socketId, {name, online, rejoinToken}> }
 
-function cleanName(raw) {
-  const s = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 24);
-  return s || 'Rider';
+function cleanText(raw, max) {
+  return String(raw || '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+// What the others see of a rider. The photo is a small JPEG as a data: address.
+function cleanProfile({ name, bike, photo } = {}) {
+  const ok = typeof photo === 'string' && photo.length <= 30000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo);
+  return { name: cleanText(name, 24) || 'Rider', bike: cleanText(bike, 40), photo: ok ? photo : '' };
 }
 
 function makeCode() {
   let out = '';
-  for (let i = 0; i < 4; i++) {
-    out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  for (let i = 0; i < CODE_LENGTH; i++) {
+    out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
   }
   return out;
 }
@@ -43,7 +60,7 @@ function makeToken() {
 function memberList(room) {
   const list = [];
   for (const [id, m] of room.members) {
-    list.push({ id, name: m.name, online: !!m.online, isHost: id === room.hostId });
+    list.push({ id, name: m.name, bike: m.bike, photo: m.photo, online: !!m.online, isHost: id === room.hostId });
   }
   return list;
 }
@@ -103,12 +120,10 @@ function getLocalIPAddress() {
 }
 
 // ---------- HTTP ----------
-const options = {
+const server = ONLINE ? http.createServer(app) : https.createServer({
   key: fs.readFileSync(path.join(__dirname, 'server.key')),
   cert: fs.readFileSync(path.join(__dirname, 'server.crt')),
-};
-
-const server = https.createServer(options, app);
+}, app);
 const io = socketIo(server, {
   pingInterval: 20000,
   // Tolerate ~80 s of network silence (Android throttles a screen-off phone's
@@ -118,6 +133,10 @@ const io = socketIo(server, {
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
+
+app.get('/config.json', (req, res) => {
+  res.set('Cache-Control', 'no-cache').json({ online: ONLINE, firebase: ACCOUNTS ? config.firebase : null });
+});
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
@@ -134,10 +153,25 @@ const appVersion = crypto.createHash('sha1').update(fs.readFileSync(path.join(__
 const relays = new Map(); // server IP a rider connected to -> ICE server entry
 const relayPassword = crypto.randomBytes(16).toString('hex');
 
+// Online, phones find each other with public STUN servers. Most web hosts can't
+// run our UDP relay; without TURN_URL the audio falls back to this server.
+const onlineIceServers = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+if (process.env.TURN_URL) {
+  onlineIceServers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USERNAME, credential: process.env.TURN_PASSWORD });
+}
+
 function iceServersFor(ip) {
+  if (ONLINE) return onlineIceServers;
   // UDP, same number as the HTTPS port
   if (!relays.has(ip)) relays.set(ip, startRelay({ ip, port: server.address().port, password: relayPassword }));
   return [relays.get(ip)];
+}
+
+// Cuts off a connection that keeps guessing room codes.
+function wrongCode(socket, cb, reason) {
+  cb({ ok: false, reason });
+  socket.data.wrongCodes = (socket.data.wrongCodes || 0) + 1;
+  if (socket.data.wrongCodes >= MAX_WRONG_CODES) socket.disconnect(true);
 }
 
 // ---------- Signaling (room-scoped) ----------
@@ -147,8 +181,24 @@ io.on('connection', (socket) => {
   if (ip) socket.emit('voice:ice-servers', iceServersFor(ip));
   socket.emit('app:version', appVersion);
 
-  socket.on('room:create', ({ name } = {}, cb = () => {}) => {
+  // Proof of login, sent before creating or joining a room online.
+  socket.on('account', async ({ idToken } = {}, cb = () => {}) => {
     if (typeof cb !== 'function') return;
+    if (!ACCOUNTS) return cb({ ok: true });
+    try {
+      socket.data.account = await accountId(idToken, config.firebase.projectId);
+      cb({ ok: !!socket.data.account });
+    } catch (e) {
+      console.log('Could not check a login:', e.message);
+      cb({ ok: false });
+    }
+  });
+  const loggedOut = () => ACCOUNTS && !socket.data.account;
+  const LOG_IN = { ok: false, login: true, reason: 'Log in to create or join a room.' };
+
+  socket.on('room:create', (rider = {}, cb = () => {}) => {
+    if (typeof cb !== 'function') return;
+    if (loggedOut()) return cb(LOG_IN);
     let code = null;
     for (let tries = 0; tries < 50; tries++) {
       const candidate = makeCode();
@@ -162,7 +212,7 @@ io.on('connection', (socket) => {
       code,
       hostId: socket.id,
       locked: false,
-      members: new Map([[socket.id, { name: cleanName(name), online: false, rejoinToken }]]),
+      members: new Map([[socket.id, { ...cleanProfile(rider), online: false, rejoinToken }]]),
     });
     socket.data.roomCode = code;
     socket.join('room:' + code);
@@ -178,11 +228,12 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('room:join', ({ code, name } = {}, cb = () => {}) => {
+  socket.on('room:join', (rider = {}, cb = () => {}) => {
     if (typeof cb !== 'function') return;
-    const norm = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (loggedOut()) return cb(LOG_IN);
+    const norm = String(rider.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const room = rooms.get(norm);
-    if (!room) return cb({ ok: false, reason: 'No room with that code. Check with the host.' });
+    if (!room) return wrongCode(socket, cb, 'No room with that code. Check with the host.');
     if (room.locked) return cb({ ok: false, reason: 'Room is locked by the host.' });
     if (room.members.size >= MAX_ROOM_SIZE) {
       return cb({ ok: false, reason: `Room is full (max ${MAX_ROOM_SIZE} riders).` });
@@ -190,7 +241,7 @@ io.on('connection', (socket) => {
 
     removeMember(socket, { notifyLeft: true });
     const rejoinToken = makeToken();
-    room.members.set(socket.id, { name: cleanName(name), online: false, rejoinToken });
+    room.members.set(socket.id, { ...cleanProfile(rider), online: false, rejoinToken });
     socket.data.roomCode = norm;
     socket.join('room:' + norm);
     console.log(`${socket.id} joined room ${norm} (${room.members.size}/${MAX_ROOM_SIZE})`);
@@ -203,7 +254,7 @@ io.on('connection', (socket) => {
       members: memberList(room),
       rejoinToken,
     });
-    socket.to('room:' + norm).emit('room:member-joined', { id: socket.id, name: room.members.get(socket.id).name });
+    socket.to('room:' + norm).emit('room:member-joined', memberList(room).find((m) => m.id === socket.id));
   });
 
   // A rider whose socket died (screen off, tunnel, OS kill) comes back with
@@ -212,8 +263,9 @@ io.on('connection', (socket) => {
   // every other phone keeps running untouched, so their audio never drops.
   // If the seat already expired, they come in as a fresh member and their
   // client rebuilds the mesh.
-  socket.on('room:rejoin', ({ code, token, name } = {}, cb = () => {}) => {
+  socket.on('room:rejoin', (rider = {}, cb = () => {}) => {
     if (typeof cb !== 'function') return;
+    const { code, token } = rider;
     const norm = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const room = rooms.get(norm);
     if (room && token) {
@@ -254,7 +306,8 @@ io.on('connection', (socket) => {
         return;
       }
     }
-    if (!room) return cb({ ok: false, reason: 'That room has ended. Create or join another one.' });
+    if (!room) return wrongCode(socket, cb, 'That room has ended. Create or join another one.');
+    if (loggedOut()) return cb(LOG_IN);
     if (token && room.revokedTokens && room.revokedTokens.has(token)) {
       return cb({ ok: false, reason: 'You were removed from this room by the host.' });
     }
@@ -264,7 +317,7 @@ io.on('connection', (socket) => {
     }
     removeMember(socket, { notifyLeft: true });
     const rejoinToken = makeToken();
-    room.members.set(socket.id, { name: cleanName(name), online: false, rejoinToken });
+    room.members.set(socket.id, { ...cleanProfile(rider), online: false, rejoinToken });
     socket.data.roomCode = norm;
     socket.join('room:' + norm);
     console.log(`${socket.id} rejoined room ${norm} as a fresh member (${room.members.size}/${MAX_ROOM_SIZE})`);
@@ -278,7 +331,7 @@ io.on('connection', (socket) => {
       members: memberList(room),
       rejoinToken,
     });
-    socket.to('room:' + norm).emit('room:member-joined', { id: socket.id, name: room.members.get(socket.id).name });
+    socket.to('room:' + norm).emit('room:member-joined', memberList(room).find((m) => m.id === socket.id));
   });
 
   socket.on('room:leave', () => removeMember(socket, { notifyLeft: true }));
@@ -422,6 +475,8 @@ const detectedIP = getLocalIPAddress();
 module.exports = server;
 
 server.listen(PORT, '0.0.0.0', () => {
+  if (ONLINE) return console.log(`MotoComm is online on port ${server.address().port}.`);
+  answerRoomSearches(rooms, server.address().port);
   console.log(`===================================================`);
   console.log(`🏍️  MotoComm Local Server Successfully Deployed Offline!`);
   console.log(`===================================================`);
