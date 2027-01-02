@@ -39,7 +39,7 @@
         </button>
         <p id="iosInstallHint" class="net-hint" hidden>
             <i class="ph ph-plus" aria-hidden="true"></i>
-            <span>To install on iPhone, tap <b>Share</b>, then <b>Add to Home Screen</b>.</span>
+            <span>To install on iPhone, tap <b>Share</b>, then <b>Add to Home Screen</b>. For rides with the screen off, stay in <b>Safari</b>: iPhones cut the microphone of installed web apps in the background.</span>
         </p>
 
         <main id="mainView" tabindex="-1">
@@ -2063,7 +2063,7 @@
 
     // ---------- PWA: service worker (app-shell cache for instant loads) ----------
     // Fails quietly on self-signed origins Chrome opened via "proceed anyway";
-    // works once the cert is trusted on the phone, or in the WebView wrapper.
+    // works once the cert is trusted on the phone, and always online.
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
             navigator.serviceWorker.register('/sw.js').catch((err) => {

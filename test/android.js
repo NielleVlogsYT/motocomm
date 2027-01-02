@@ -20,10 +20,18 @@ const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8' });
 
 // Blocks every direct route, so sound has to go through the server.
 const blockCalls = () => {
+  const strip = (sdp) => sdp.replace(/^a=candidate:.*\r\n/gm, '');
   const P = RTCPeerConnection.prototype;
   const setRemote = P.setRemoteDescription;
   P.addIceCandidate = async () => {};
-  P.setRemoteDescription = function (d) { return setRemote.call(this, { type: d.type, sdp: d.sdp.replace(/^a=candidate:.*\r\n/gm, '') }); };
+  P.setRemoteDescription = function (d) { return setRemote.call(this, { type: d.type, sdp: strip(d.sdp) }); };
+  addEventListener('DOMContentLoaded', () => {
+    const send = sendSignal;
+    sendSignal = (to, kind, c) => {
+      if (kind === 'candidate') return;
+      send(to, kind, kind === 'description' ? { type: c.type, sdp: strip(c.sdp) } : c);
+    };
+  });
 };
 
 // What the web rider has received from the phone so far.
@@ -46,6 +54,10 @@ async function ride(browser, link) {
     setInterval(() => {
       for (const p of pcmPlayers.values()) for (const kind of ['voice', 'music']) if (p[kind] && analyserRms(p[kind].analyser) > 0.01) window.heard[kind]++;
     }, 100);
+    let timesLive = 0;
+    socket.on('voice:state', ({ online }) => { // the phone's test expects me to leave after its second GO LIVE
+      if (online && ++timesLive === 2) setTimeout(() => { socket.emit('room:leave'); teardown(''); }, 8000);
+    });
   });
   await page.fill('#hostName', 'Webby'); await page.press('#hostName', 'Enter');
   await page.waitForFunction(() => state.roomCode && state.myId);
@@ -74,12 +86,12 @@ async function ride(browser, link) {
     try { adb('pull', `/sdcard/Android/data/com.motocomm.app/files/${shot}.png`, `${OUT}/${link}-${shot}.png`); } catch { /* the test stopped before it */ }
   }
 
-  const grew = (list, key) => list.length > 1 && Math.max(...list.map((s) => s[key])) > list[0][key];
+  const grew = (list, key, by = 0) => list.length > 1 && Math.max(...list.map((s) => s[key])) > list[0][key] + by;
   const asleep = samples.filter((s) => s.screen && s.screen !== 'Awake');
   const checks = [['the ride on the phone', /OK \(1 test\)/.test(report)], ['web rider hears the phone\'s music', grew(samples, 'music')]];
   if (link === 'server') checks.push(['web rider hears the phone\'s voice', grew(samples, 'voice')]);
-  else checks.push(['web rider hears the phone\'s voice', grew(samples, 'energy')],
-    ['voice keeps flowing with the screen off', asleep.length > 5 && grew(asleep, 'packets')], ['music keeps flowing with the screen off', grew(asleep, 'music')]);
+  else checks.push(['web rider hears the phone\'s voice', grew(samples, 'energy', 0.05)],
+    ['voice keeps flowing with the screen off', asleep.length > 5 && grew(asleep, 'energy', 0.05)], ['music keeps flowing with the screen off', grew(asleep, 'music')]);
   for (const [name, ok] of checks) console.log(`  ${ok ? '✓' : '✗ FAIL:'} ${name}`);
   await ctx.close();
   return checks.every(([, ok]) => ok);

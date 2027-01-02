@@ -68,6 +68,7 @@ class RideTest {
         ui.onNodeWithText("Join room").performScrollTo().performClick()
         wait("joined") { state.room == args.getString("room") && state.riders.size == 2 }
 
+        app.intercom.testBeeps = true
         ui.onNodeWithText("GO LIVE").performClick()
         wait("voice link") { state.live && state.riders.first { !it.isMe }.link == if (direct) Link.DIRECT else Link.SERVER }
         if (direct) wait("hearing the web rider") { app.intercom.heardVoice > 0 }
@@ -87,6 +88,15 @@ class RideTest {
             SystemClock.sleep(1000)
         } else SystemClock.sleep(8000)
         assertTrue("still connected: $state", state.connected && state.live)
+
+        // Standby and live again, after which the web rider leaves and this phone stays live alone.
+        instrumentation.runOnMainSync { app.intercom.goStandby() }
+        SystemClock.sleep(1000)
+        instrumentation.runOnMainSync { app.intercom.goLive() }
+        wait("voice link after standby") { state.riders.any { !it.isMe && it.link != Link.CONNECTING } }
+        wait("web rider left") { state.riders.size == 1 }
+        SystemClock.sleep(2000)
+        assertTrue("alone but live: $state", state.connected && state.live)
         instrumentation.runOnMainSync { app.intercom.leave() }
         wait("left") { state.room == null }
     }

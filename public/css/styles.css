@@ -112,6 +112,7 @@ button { font-family: inherit; }
 .ph-skip-forward::before { content: "\e5a6"; }
 .ph-users-three::before { content: "\e68e"; }
 .ph-crown-simple::before { content: "\e616"; }
+.ph-qr-code::before { content: "\e3e6"; }
 .ph-lock-simple::before { content: "\e308"; }
 .ph-lock-open::before { content: "\e306"; }
 .ph-sign-out::before { content: "\e42a"; }

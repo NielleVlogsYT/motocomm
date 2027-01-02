@@ -4,7 +4,7 @@
 
 ## Platform
 
-web
+web (PWA) and native Android
 
 ## Users
 
@@ -12,11 +12,11 @@ Motorcycle riders on a group ride (2–6 bikes). Primary user: a rider with a ph
 
 ## Product Purpose
 
-MotoComm is an offline group intercom + local music player. Riders join a room by 4-letter code on the same WiFi hotspot; the Node.js server relays WebRTC signaling only — voice audio is a peer-to-peer mesh. Success: riders talk and listen to music with zero internet, and the intercom survives screen-off, reconnects, and server moves.
+MotoComm is a group intercom + music player. Riders join a room by short code, online or on the same WiFi hotspot; the Node.js server relays WebRTC signaling only — voice audio is a peer-to-peer mesh. Success: riders talk and listen to music with zero internet, and the intercom survives screen-off, reconnects, and server moves.
 
 ## Positioning
 
-Fully offline, no accounts, no cloud: fonts, icons, service worker, and signaling all live on the local network. Cloud is never a dependency and never a single point of failure.
+No accounts, and it works with or without internet: the same server runs online for riders on mobile data, or on a phone's hotspot where there is no signal.
 
 ## Operating Context
 
@@ -33,7 +33,7 @@ Fully offline, no accounts, no cloud: fonts, icons, service worker, and signalin
 - GPS speedometer (KM/H), local music player (track/folder load, playlist, MediaSession)
 - Host: lock room, kick rider (confirm modal), end for all (confirm modal)
 - Screen-off resilience: rejoin tokens hold seats ~120 s; Android MediaSession notification
-- Confirmed constraints: fully offline at runtime (no CDN; fonts/icons bundled), HTTPS with self-signed certs, PWA-lite service worker (CACHE_VERSION must bump whenever CSS/HTML changes), dark UI for glare, PWA manifest theme color must stay in sync with the UI
+- Confirmed constraints: able to run without internet (no CDN; fonts/icons bundled), HTTPS with self-signed certs, PWA-lite service worker (CACHE_VERSION must bump whenever CSS/HTML changes), dark UI for glare, PWA manifest theme color must stay in sync with the UI
 
 ## Brand Commitments
 
@@ -54,7 +54,7 @@ Fully offline, no accounts, no cloud: fonts, icons, service worker, and signalin
 
 1. Glance beats tap: live state readable at arm's length in sunlight, no interaction required
 2. Gloves first: every control large, forgiving, reachable one-handed
-3. Offline is the product: nothing may require internet at runtime
+3. Hotspot rides keep working: nothing may require internet when the server runs on a hotspot
 4. Graceful under failure: disconnects, screen-off, power drops never corrupt state or strand riders
 5. Honest states: live/standby/muted/locked always shown with more than color alone
 

@@ -1,10 +1,51 @@
 # MotoComm 🏍️
 
-An offline-first **group intercom** for motorcycle riders that runs entirely on a local WiFi hotspot. One device hosts a room, everyone else joins with a 4-letter code, and every rider hears every other rider directly over WebRTC (full mesh, peer-to-peer audio). No internet, no cellular data, no accounts.
+A **group intercom** for motorcycle riders. One rider creates a room, the others join with a short code, and everyone hears everyone. No accounts.
 
-The web client is designed to be wrapped in a fullscreen Android WebView kiosk (Jetpack Compose) for standalone use — planned as a separate native shell.
+There are two apps, and they can share a room:
+
+| | Android app (`android/`) | Web app / PWA (`index.html`) |
+|---|---|---|
+| For | Android 8 and newer | iPhones, and anyone who doesn't want to install anything |
+| Screen off or another app open | Keeps running, with a mute button in the notification | Android Chrome: usually. iPhone: may cut the microphone |
+| Bluetooth headset | Chosen by the app, sound and microphone | Chosen by the web app, as far as the browser allows |
+
+Both connect to the same small server, which can run in two places:
+
+* **Online** on a web host. Riders connect over mobile data and can be far apart. Codes have 6 characters.
+* **On a hotspot** on a phone (Termux) or PC, with no internet at all. Codes have 4 characters.
+
+## 🌐 Put it online (Render, free plan)
+
+1. Sign in at [render.com](https://render.com) with GitHub.
+2. Choose **New > Blueprint** and pick this repository. `render.yaml` has all the settings.
+3. Open the address Render shows, such as `https://motocomm.onrender.com`. That's the web app. Enter the same address once in the Android app.
+
+Good to know:
+
+* The free plan sleeps after 15 minutes without traffic. The first rider then waits about a minute.
+* Voice goes directly between phones when it can. Some mobile networks block that, and then it goes through the server, which counts against the plan's traffic: about 170 MB an hour per listener while someone talks. To avoid it, set `TURN_URL`, `TURN_USERNAME` and `TURN_PASSWORD` to a TURN service. Anyone who opens the site can read these, so use ones made for this.
+* Music shared from the Android app always goes through the server, also about 170 MB an hour per listener.
+* Any host that runs Node.js and handles HTTPS works: start `node server.js` with `ONLINE=1`.
+
+## 📱 Android app
+
+Download `motocomm.apk` from [Releases](https://github.com/NielleVlogsYT/motocomm/releases/latest) on the phone and open it. Android asks once to allow installs from the browser.
+
+Every push to `main` that passes the tests publishes a new one. Android only installs an update over an app signed with the same key, so set a key once, or each update needs an uninstall first:
+
+```bash
+keytool -genkeypair -keystore motocomm.keystore -alias motocomm -keyalg RSA -keysize 4096 -validity 10000 -dname CN=MotoComm
+base64 -w0 motocomm.keystore
+```
+
+Save the long text as the repository secret `ANDROID_KEYSTORE` and the password as `ANDROID_KEYSTORE_PASSWORD` (Settings > Secrets and variables > Actions). Keep the file and password somewhere safe: without them, the app can't be updated.
+
+To start the app with your server already filled in, set `motocomm.server` in `android/gradle.properties`. To build it yourself: `cd android && ./gradlew assembleDebug`.
 
 ## 📐 Architecture Overview
+
+This describes the server and the web app. The Android app speaks the same protocol (`android/app/src/main/java/com/motocomm/app/Intercom.kt`).
 
 * **Rooms & Signaling:** A local Node.js server (Express + Socket.io) tracks rooms (code, host, lock state, members) and **relays WebRTC signaling point-to-point** — offers/answers/ICE candidates only ever travel between two members of the same room. The server never stores audio; it only passes it along when two phones can't link up (see below).
 * **Audio Pipeline:** Web Audio API mixes your microphone and local music into separate streams; each live rider's stream is sent directly to every other live rider (full mesh). When two phones can't reach each other directly — common when one of them *is* the hotspot — the server relays their encrypted audio over UDP (built-in TURN relay on the same port number, 3000). If no link comes up within 3 seconds, or a link drops, that pair's audio travels as plain PCM (voice 24 kHz, music full range, mono) over the page's own HTTPS connection through the server, and WebRTC keeps retrying in the background. Standby riders can still listen. **Bluetooth mic:** a connected headset's mic is used automatically, also when it connects or drops mid-ride, and the voice card has a mic chooser. **Auto-duck:** while a voice analyser detects speech (remote voice streams + your own post-gain mic), every music gain — yours and each rider's — ramps down to a level you set, recovering ~1.5 s after silence. Each rider's phone lowers only what that rider hears, never what the others get.
@@ -49,7 +90,9 @@ node server.js          # runs termux-wake-lock for you; Ctrl+C releases it
 
 ```
 ├── index.html           # Lobby + room UI, WebRTC mesh, music, speedometer
-├── server.js            # Room-tracked signaling relay (Termux/PC backend)
+├── server.js            # Rooms, signaling and fallback audio (web host, Termux or PC)
+├── render.yaml          # Settings for running it online on Render
+├── android/             # Native Android app (Kotlin, Jetpack Compose)
 ├── turn-relay.js        # Voice relay (TURN) for phones with no direct path
 ├── generate-certs.js    # Self-signed SSL certificate generator (pure JS)
 ├── public/css/          # Single stylesheet (offline)
@@ -60,11 +103,6 @@ node server.js          # runs termux-wake-lock for you; Ctrl+C releases it
 ├── package.json
 └── README.md
 ```
-
-> **Note:** A fullscreen Android WebView kiosk wrapper (Jetpack Compose
-> `MainActivity.kt`, hardware feature locks for GPS/Mic) is planned as a
-> separate native shell around this web client. It is not part of this
-> repository yet.
 
 ---
 
@@ -115,6 +153,7 @@ npm start         # prints the exact https://<hotspot-ip>:3000 URL
 ### 3. Verify the build
 
 ```bash
-npm test          # 34 smoke tests: rooms, relay, host powers, promotion, teardown, screen-off rejoin
+npm test          # rooms, relay, host powers, promotion, teardown, screen-off rejoin, online mode
 npm run test:voice  # real audio between two Chromium pages (PC only; setup in test/voice-mesh.js)
+npm run test:android  # the Android app and a web rider in one room (setup in test/android.js)
 ```

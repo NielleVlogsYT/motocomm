@@ -50,7 +50,9 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** How my voice reaches a rider. */
@@ -146,13 +148,19 @@ class Intercom(private val app: Context) {
         val fallback = voiceTo != null
         var sum = 0f
         for (i in 0 until bytes / 2) {
-            val x = (pcm.getShort(i * 2) * gain / 32768f).coerceIn(-1f, 1f)
+            val heard = if (BuildConfig.DEBUG && testBeeps) testBeep(i / channels, rate) else pcm.getShort(i * 2) / 32768f
+            val x = (heard * gain).coerceIn(-1f, 1f)
             pcm.putShort(i * 2, (x * 32767).toInt().toShort())
             sum += x * x
             if (fallback && i % channels == 0) voiceChunks.add(x, rate)
         }
         if (sqrt(sum / (bytes / 2)) > SPEECH_LEVEL) lastVoiceAt = now()
     }
+
+    /** An emulator's microphone is silent, so the device test speaks in beeps instead. */
+    @Volatile var testBeeps = false
+    private fun testBeep(frame: Int, rate: Int) =
+        if (now() % 500 < 200) 0.3f * sin(2 * PI * 400 * frame / rate).toFloat() else 0f
 
     private fun applyMicGain() { micGain = state.value.run { if (live && !muted) micLevel else 0f } }
 
@@ -279,12 +287,12 @@ class Intercom(private val app: Context) {
 
     private fun teardown(reason: String?) {
         if (state.value.room == null) return
+        stopMic()
         peers.keys.toList().forEach { closePeer(it, tell = false) }
         members.clear()
         viaServer.clear()
         pcm.clear()
         if (state.value.music.tracks > 0) music.stop()
-        if (state.value.live) audioDevice.requestStopRecording()
         routes.stop()
         runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkChange) }
         token = null
@@ -309,7 +317,7 @@ class Intercom(private val app: Context) {
         update { copy(live = true) }
         applyMicGain()
         IntercomService.sync(app) // Android only allows the microphone once the service says it uses it
-        if (!audioDevice.requestStartRecording()) {
+        if (!startMic()) {
             update { copy(live = false, message = "Could not open the microphone. Another app may be using it.") }
             applyMicGain()
             IntercomService.sync(app)
@@ -327,8 +335,8 @@ class Intercom(private val app: Context) {
         applyMicGain()
         sendPresence()
         viaServer.clear()
+        stopMic()
         peers.keys.toList().forEach { closePeer(it, tell = true) }
-        audioDevice.requestStopRecording()
         render()
         IntercomService.sync(app)
     }
@@ -338,6 +346,13 @@ class Intercom(private val app: Context) {
         applyMicGain()
         saveSeat()
         IntercomService.sync(app)
+    }
+
+    private var micOpen = false
+    private fun startMic(): Boolean { micOpen = audioDevice.requestStartRecording(); return micOpen }
+    private fun stopMic() {
+        if (micOpen) audioDevice.requestStopRecording()
+        micOpen = false
     }
 
     private fun sendPresence() {
@@ -545,7 +560,12 @@ class Intercom(private val app: Context) {
     private fun closePeer(id: String, tell: Boolean) {
         val p = peers.remove(id) ?: return
         if (tell) signal(id, "bye", null)
+        // The voice library crashes when its last call ends while the app itself
+        // also keeps the microphone open, so let go of it for that moment.
+        val recording = micOpen
+        if (recording) stopMic()
         p.close()
+        if (recording) startMic()
     }
 
     private fun signal(to: String, kind: String, payload: Any?) {

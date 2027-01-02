@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm test
@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - name: Signing key
         if: env.KEYSTORE != ''
@@ -46,9 +46,9 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: ./gradlew testDebugUnitTest lintDebug assembleRelease assembleDebug assembleDebugAndroidTest
       - run: cp android/app/build/outputs/apk/release/app-release.apk motocomm.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: motocomm, path: motocomm.apk }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: test-apks, path: android/app/build/outputs/apk, retention-days: 3 }
 
   device:
@@ -60,12 +60,12 @@ jobs:
       matrix:
         api: [29, 35] # the old and the new way to choose headsets and background work
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run certs
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { name: test-apks, path: android/app/build/outputs/apk }
       - name: Let the emulator use the hardware
         run: |
@@ -79,20 +79,34 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: node test/android.js || (adb logcat -d | grep -iE "motocomm|org.webrtc|AndroidRuntime" | tail -300; exit 1)
-      - uses: actions/upload-artifact@v4
+      - name: Show the screenshots in this log
+        if: always()
+        run: for f in android-test/*.png; do echo "SHOT $f"; convert "$f" -resize 400x -quality 60 jpg:- | base64 -w0; echo; done
+      - uses: actions/upload-artifact@v5
         if: always()
         with: { name: 'screens-${{ matrix.api }}', path: android-test }
 
+  # Merges publish the app. Pull requests publish a test version, replaced on every push.
   release:
     needs: [web, device]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { name: motocomm }
       - name: Publish the app
+        if: github.event_name == 'push'
+        run: gh release create "build-$GITHUB_RUN_NUMBER" motocomm.apk --target "$GITHUB_SHA" --title "MotoComm for Android, build $GITHUB_RUN_NUMBER" --notes "Open motocomm.apk on an Android phone to install it."
+      - name: Publish a test version
+        if: github.event_name == 'pull_request'
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" motocomm.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "MotoComm for Android, build ${{ github.run_number }}" --notes "Open motocomm.apk on an Android phone to install it."
+          TAG: test-${{ github.event.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh release delete "$TAG" --cleanup-tag --yes || true
+          gh release create "$TAG" motocomm.apk --prerelease --target "$HEAD" --title "MotoComm for Android, test version" --notes "For testing pull request ${{ github.event.number }}."
