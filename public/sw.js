@@ -12,9 +12,9 @@
  *
  * NOTE: Chrome refuses service worker registration on a self-signed origin
  * reached via "proceed anyway" — registration fails quietly there. It works
- * once the cert is trusted on the phone, or in the planned WebView wrapper.
+ * once the cert is trusted on the phone, and always on the online server.
  */
-const CACHE_VERSION = 'motocomm-v1.5.5';
+const CACHE_VERSION = 'motocomm-v2.0.0';
 const APP_SHELL = [
   '/',
   '/css/styles.css',
@@ -23,6 +23,7 @@ const APP_SHELL = [
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-maskable.svg',
+  '/icons/icon-192.png',
   '/fonts/poppins-400.woff2',
   '/fonts/poppins-600.woff2',
   '/fonts/poppins-800.woff2',

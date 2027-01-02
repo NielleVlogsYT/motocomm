@@ -1,0 +1,14 @@
+# Puts MotoComm online on Render: dashboard > New > Blueprint > pick this repository.
+services:
+  - type: web
+    name: motocomm
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    envVars:
+      - key: ONLINE
+        value: "1"
+      - key: NODE_VERSION
+        value: "22"

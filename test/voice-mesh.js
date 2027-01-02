@@ -4,7 +4,7 @@
  * Needs server.key/server.crt and Playwright, which is deliberately not a
  * dependency (riders run `npm install` on Termux):
  *   npm install --no-save playwright && npx playwright install chromium
- *   npm run test:voice
+ *   npm run test:voice            (add ONLINE=1 to test the online mode)
  */
 process.env.PORT = process.env.PORT || '0';
 const { chromium } = require('playwright');
@@ -94,7 +94,7 @@ const SCENARIOS = [
 
 (async () => {
   if (!server.listening) await new Promise((r) => server.once('listening', r));
-  const base = `https://localhost:${server.address().port}`;
+  const base = `${process.env.ONLINE ? 'http' : 'https'}://localhost:${server.address().port}`;
   const browser = await chromium.launch({
     args: [
       // Chrome is phasing out edits to the local description; fail on them like a phone with that rule on.
@@ -128,7 +128,7 @@ const SCENARIOS = [
   }
 
   const results = [];
-  const queue = [...SCENARIOS];
+  const queue = SCENARIOS.filter(([, steps]) => !(process.env.ONLINE && /relayOnly/.test(steps))); // online there is no UDP relay
   await Promise.all([1, 2, 3, 4].map(async () => { while (queue.length) results.push(await run(queue.shift())); }));
   const failed = results.filter((r) => !r).length;
   console.log(`\n${results.length - failed} passed, ${failed} failed`);

@@ -1,4 +1,5 @@
 const express = require('express');
+const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +13,12 @@ const app = express();
 
 // ---------- Room state ----------
 const MAX_ROOM_SIZE = 6;
+// ONLINE=1: reachable over the internet, behind a host that handles HTTPS.
+// Otherwise: a phone or PC on the riders' own hotspot, with its own certificate.
+const ONLINE = process.env.ONLINE === '1';
+// Anyone can reach an online server, so its codes are too long to guess.
+const CODE_LENGTH = ONLINE ? 6 : 4;
+const MAX_WRONG_CODES = 10; // per connection
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I/L/O/0/1 (shout-proof)
 // How long a disconnected rider's seat (and voice mesh) is held while their
 // phone has the screen off / is in a tunnel. Rebindable in tests.
@@ -27,8 +34,8 @@ function cleanName(raw) {
 
 function makeCode() {
   let out = '';
-  for (let i = 0; i < 4; i++) {
-    out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  for (let i = 0; i < CODE_LENGTH; i++) {
+    out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
   }
   return out;
 }
@@ -103,12 +110,10 @@ function getLocalIPAddress() {
 }
 
 // ---------- HTTP ----------
-const options = {
+const server = ONLINE ? http.createServer(app) : https.createServer({
   key: fs.readFileSync(path.join(__dirname, 'server.key')),
   cert: fs.readFileSync(path.join(__dirname, 'server.crt')),
-};
-
-const server = https.createServer(options, app);
+}, app);
 const io = socketIo(server, {
   pingInterval: 20000,
   // Tolerate ~80 s of network silence (Android throttles a screen-off phone's
@@ -134,10 +139,25 @@ const appVersion = crypto.createHash('sha1').update(fs.readFileSync(path.join(__
 const relays = new Map(); // server IP a rider connected to -> ICE server entry
 const relayPassword = crypto.randomBytes(16).toString('hex');
 
+// Online, phones find each other with public STUN servers. Most web hosts can't
+// run our UDP relay; without TURN_URL the audio falls back to this server.
+const onlineIceServers = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+if (process.env.TURN_URL) {
+  onlineIceServers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USERNAME, credential: process.env.TURN_PASSWORD });
+}
+
 function iceServersFor(ip) {
+  if (ONLINE) return onlineIceServers;
   // UDP, same number as the HTTPS port
   if (!relays.has(ip)) relays.set(ip, startRelay({ ip, port: server.address().port, password: relayPassword }));
   return [relays.get(ip)];
+}
+
+// Cuts off a connection that keeps guessing room codes.
+function wrongCode(socket, cb, reason) {
+  cb({ ok: false, reason });
+  socket.data.wrongCodes = (socket.data.wrongCodes || 0) + 1;
+  if (socket.data.wrongCodes >= MAX_WRONG_CODES) socket.disconnect(true);
 }
 
 // ---------- Signaling (room-scoped) ----------
@@ -182,7 +202,7 @@ io.on('connection', (socket) => {
     if (typeof cb !== 'function') return;
     const norm = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const room = rooms.get(norm);
-    if (!room) return cb({ ok: false, reason: 'No room with that code. Check with the host.' });
+    if (!room) return wrongCode(socket, cb, 'No room with that code. Check with the host.');
     if (room.locked) return cb({ ok: false, reason: 'Room is locked by the host.' });
     if (room.members.size >= MAX_ROOM_SIZE) {
       return cb({ ok: false, reason: `Room is full (max ${MAX_ROOM_SIZE} riders).` });
@@ -254,7 +274,7 @@ io.on('connection', (socket) => {
         return;
       }
     }
-    if (!room) return cb({ ok: false, reason: 'That room has ended. Create or join another one.' });
+    if (!room) return wrongCode(socket, cb, 'That room has ended. Create or join another one.');
     if (token && room.revokedTokens && room.revokedTokens.has(token)) {
       return cb({ ok: false, reason: 'You were removed from this room by the host.' });
     }
@@ -422,6 +442,7 @@ const detectedIP = getLocalIPAddress();
 module.exports = server;
 
 server.listen(PORT, '0.0.0.0', () => {
+  if (ONLINE) return console.log(`MotoComm is online on port ${server.address().port}.`);
   console.log(`===================================================`);
   console.log(`🏍️  MotoComm Local Server Successfully Deployed Offline!`);
   console.log(`===================================================`);

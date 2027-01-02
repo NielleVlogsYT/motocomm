@@ -1,7 +1,7 @@
 {
-  "name": "MotoComm — Offline Rider Intercom",
+  "name": "MotoComm — Rider Intercom",
   "short_name": "MotoComm",
-  "description": "Offline motorcycle group intercom over a local WiFi hotspot — room-based WebRTC mesh with a 4-letter room code.",
+  "description": "Group intercom for motorcycle riders. Create a room, share the code, and talk.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -10,6 +10,9 @@
   "background_color": "#0e1116",
   "theme_color": "#0e1116",
   "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "/icons/icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
   ]

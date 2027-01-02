@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tile">#0E1116</color>
+    <style name="Theme.MotoComm" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tile</item>
+        <item name="android:colorAccent">#1DB954</item>
+    </style>
+</resources>

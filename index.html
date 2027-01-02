@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#0e1116">
-    <meta name="description" content="MotoComm — offline group intercom for motorcycle riders. Create a room on your local WiFi hotspot, share the 4-letter code, and talk. No internet required.">
-    <title>MotoComm — Offline Rider Intercom</title>
+    <meta name="description" content="MotoComm: group intercom for motorcycle riders. Create a room, share the code, and talk. Works online or over a hotspot with no internet.">
+    <title>MotoComm — Rider Intercom</title>
     <link rel="stylesheet" href="/css/styles.css">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
@@ -13,8 +13,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="MotoComm">
-    <!-- iOS home-screen icons must be PNG; until one ships, iOS falls back to a page snapshot -->
-    <link rel="apple-touch-icon" href="/icons/icon.svg">
+    <link rel="apple-touch-icon" href="/icons/icon-180.png">
 </head>
 <body>
 <a class="skip-link" id="skipLink" href="#mainView">Skip to content</a>
@@ -25,12 +24,22 @@
     <section id="lobbyScreen" aria-labelledby="lobbyTitle">
         <header class="app-header">
             <h1 id="lobbyTitle" tabindex="-1">Moto<span>Comm</span></h1>
-            <p class="tagline">Offline group intercom — no internet, no accounts</p>
+            <p class="tagline">Group intercom for riders — no accounts</p>
         </header>
 
         <p class="net-hint">
             <i class="ph ph-wifi-high" aria-hidden="true"></i>
-            <span>Everyone joins the <b>same WiFi hotspot</b>, then opens <b id="serverUrl">this address</b> in a browser.<span id="loopbackNote"></span> Nothing leaves your network.</span>
+            <span>Every rider opens <b id="serverUrl">this address</b>, or enters it in the Android app.<span id="loopbackNote"></span></span>
+        </p>
+        <a id="openAppLink" class="btn install-btn" hidden>
+            <i class="ph ph-broadcast" aria-hidden="true"></i> Use the Android app
+        </a>
+        <button id="installBtn" type="button" class="btn install-btn" hidden>
+            <i class="ph ph-plus" aria-hidden="true"></i> Install MotoComm on this phone
+        </button>
+        <p id="iosInstallHint" class="net-hint" hidden>
+            <i class="ph ph-plus" aria-hidden="true"></i>
+            <span>To install on iPhone, tap <b>Share</b>, then <b>Add to Home Screen</b>.</span>
         </p>
 
         <main id="mainView" tabindex="-1">
@@ -49,11 +58,11 @@
                 <form id="joinForm" class="card" aria-labelledby="joinHeading" novalidate>
                     <h2 id="joinHeading"><i class="ph ph-plus" aria-hidden="true"></i> Join a room</h2>
                     <div class="slider-row">
-                        <label for="joinCode">Room code (4 characters)</label>
-                        <input type="text" id="joinCode" class="code-input" maxlength="4"
-                               placeholder="····" inputmode="text" autocapitalize="characters"
+                        <label for="joinCode">Room code</label>
+                        <input type="text" id="joinCode" class="code-input" maxlength="6"
+                               placeholder="······" inputmode="text" autocapitalize="characters"
                                autocomplete="off" spellcheck="false" enterkeyhint="go" aria-describedby="codeHint">
-                        <span id="codeHint" class="sr-only">Type the four-character code the host shared with you. Codes never contain 0, 1, O, I or L.</span>
+                        <span id="codeHint" class="sr-only">Type the 4 or 6 character code the host shared with you. Codes never contain 0, 1, O, I or L.</span>
                     </div>
                     <div class="slider-row">
                         <label for="joinName">Your name</label>
@@ -541,7 +550,7 @@
         const inviteUrl = `${location.origin}/?room=${state.roomCode}`;
         try {
             await navigator.clipboard.writeText(inviteUrl);
-            announce(`Invite link copied (${state.roomCode}) — anyone on the hotspot can open it to join.`);
+            announce(`Invite link copied (${state.roomCode}) — anyone who can reach this address can open it to join.`);
             return true;
         } catch {
             announce('Copy failed — code is ' + state.roomCode);
@@ -659,7 +668,7 @@
         const code = joinCode.value.trim();
         state.myName = $('joinName').value;
         if (code.length < 4) {
-            setLobbyStatus('Enter the full 4-character code.', true);
+            setLobbyStatus('Enter the full room code.', true);
             joinCode.setAttribute('aria-invalid', 'true');
             joinCode.focus();
             return;
@@ -693,7 +702,7 @@
     const linkRoom = (() => {
         try { return new URLSearchParams(location.search).get('room') || ''; }
         catch { return ''; }
-    })().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+    })().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     if (linkRoom && !state.roomCode) {
         $('joinCode').value = linkRoom;
         setLobbyStatus(`Room ${linkRoom} from your link — enter your name and join.`);
@@ -750,7 +759,7 @@
         $('lobbyScreen').hidden = false;
         $('skipLink').href = '#mainView';
         $('connBanner').hidden = true;
-        document.title = 'MotoComm — Offline Rider Intercom';
+        document.title = 'MotoComm — Rider Intercom';
         $('muteBtn').hidden = true;
         $('muteBtn').setAttribute('aria-pressed', 'false');
         $('muteBtn').innerHTML = '<i class="ph ph-microphone-slash" aria-hidden="true"></i> Mute mic';
@@ -1780,7 +1789,7 @@
         roomStatus.classList.toggle('status-warn', waiting.length > 0);
         roomStatus.textContent = !others.length ? 'Live — waiting for other riders'
             : waiting.length ? `Live — connecting voice to ${waiting.map(([, m]) => m.name).join(', ')}…`
-            : `Live — everyone in the room can hear you${viaServer.size ? ' (through the host phone)' : ''}`;
+            : `Live — everyone in the room can hear you${viaServer.size ? ' (through the server)' : ''}`;
     }
 
     voiceBtn.addEventListener('click', async () => {
@@ -2030,6 +2039,27 @@
     }
     localAudioPlayer.addEventListener('play', setPlayIcon);
     localAudioPlayer.addEventListener('pause', setPlayIcon);
+
+    // ---------- PWA: install button ----------
+    const installed = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone;
+    $('iosInstallHint').hidden = !IS_IOS || !!installed;
+    // Opens the Android app with this server and room filled in, or its download page without the app.
+    if (/Android/.test(navigator.userAgent)) {
+        const invite = new URLSearchParams({ server: location.origin, room: linkRoom });
+        const download = encodeURIComponent('https://github.com/NielleVlogsYT/motocomm/releases/latest');
+        $('openAppLink').href = `intent://join?${invite}#Intent;scheme=motocomm;package=com.motocomm.app;S.browser_fallback_url=${download};end`;
+        $('openAppLink').hidden = false;
+    }
+    let installPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        installPrompt = e;
+        $('installBtn').hidden = false;
+    });
+    $('installBtn').addEventListener('click', () => {
+        $('installBtn').hidden = true; // a prompt works only once
+        installPrompt.prompt();
+    });
 
     // ---------- PWA: service worker (app-shell cache for instant loads) ----------
     // Fails quietly on self-signed origins Chrome opened via "proceed anyway";
