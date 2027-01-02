@@ -55,21 +55,27 @@ fun neighbours(address: ByteArray, prefix: Int): List<ByteArray> {
 suspend fun findRoom(app: Context, code: String): String? = withContext(Dispatchers.IO) {
     val question = "MOTOCOMM?$code".toByteArray()
     val answer = Regex("MOTOCOMM!$code:(\\d+)")
+    fun gateways(p: Place) = app.connectivity.getLinkProperties(p.network)?.routes.orEmpty().mapNotNull { it.gateway as? Inet4Address }.filter { !it.isAnyLocalAddress }
     val open = places(app).mapNotNull { p -> runCatching { DatagramSocket().also { p.network?.bindSocket(it); it.soTimeout = 50 } to p }.getOrNull() }
+    fun ask(addresses: (Place) -> List<InetAddress>, wait: Long): String? {
+        for ((socket, place) in open) for (a in addresses(place)) {
+            runCatching { socket.send(DatagramPacket(question, question.size, a, FIND_PORT)) }
+        }
+        val until = System.nanoTime() + wait * 1_000_000
+        while (open.isNotEmpty() && System.nanoTime() < until) for ((socket, place) in open) {
+            val packet = DatagramPacket(ByteArray(64), 64)
+            try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue } catch (_: java.io.IOException) { Thread.sleep(20); continue }
+            val port = answer.matchEntire(String(packet.data, 0, packet.length))?.groupValues?.get(1) ?: continue
+            // Some networks answer from an address that only takes searches.
+            val works = runCatching { (place.network?.socketFactory ?: SocketFactory.getDefault()).createSocket().use { it.connect(InetSocketAddress(packet.address, port.toInt()), 1000) } }.isSuccess
+            if (works) return "https://${packet.address.hostAddress}:$port"
+        }
+        return null
+    }
     try {
         repeat(3) {
-            for ((socket, place) in open) for (a in neighbours(place.address.address, place.prefix)) {
-                runCatching { socket.send(DatagramPacket(question, question.size, InetAddress.getByAddress(a), FIND_PORT)) }
-            }
-            val until = System.nanoTime() + 700_000_000
-            while (open.isNotEmpty() && System.nanoTime() < until) for ((socket, place) in open) {
-                val packet = DatagramPacket(ByteArray(64), 64)
-                try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue } catch (_: java.io.IOException) { Thread.sleep(20); continue }
-                val port = answer.matchEntire(String(packet.data, 0, packet.length))?.groupValues?.get(1) ?: continue
-                // Some networks answer from an address that only takes searches.
-                val works = runCatching { (place.network?.socketFactory ?: SocketFactory.getDefault()).createSocket().use { it.connect(InetSocketAddress(packet.address, port.toInt()), 1000) } }.isSuccess
-                if (works) return@withContext "https://${packet.address.hostAddress}:$port"
-            }
+            // The phone that shares the hotspot is the gateway, and usually the host. So it's asked first.
+            (ask(::gateways, 300) ?: ask({ p -> neighbours(p.address.address, p.prefix).map(InetAddress::getByAddress) }, 700))?.let { return@withContext it }
         }
         null
     } finally {
