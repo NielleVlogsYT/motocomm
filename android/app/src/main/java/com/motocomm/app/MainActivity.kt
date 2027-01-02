@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -196,6 +197,8 @@ private class Confirm(val title: String, val text: String, val action: String, v
 private fun Room(state: UiState, intercom: Intercom) {
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var invite by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { keyboard?.hide() } // still open from typing the code
 
     Row(Modifier.fillMaxWidth().widthIn(max = 640.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -445,12 +448,16 @@ private fun BigButton(text: String, modifier: Modifier = Modifier, enabled: Bool
     val m = modifier.fillMaxWidth().heightIn(min = 60.dp)
     val shape = RoundedCornerShape(14.dp)
     if (filled) Button(onClick, m, enabled, shape) { Text(text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
-    else OutlinedButton(onClick, m, enabled, shape) { Text(text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+    else OutlinedButton(onClick, m, enabled, shape, lightText()) { Text(text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
 }
+
+/** The default grey looks switched off in sunlight. */
+@Composable
+private fun lightText() = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
 
 @Composable
 private fun SmallButton(text: String, onClick: () -> Unit) {
-    OutlinedButton(onClick, Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    OutlinedButton(onClick, Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp), colors = lightText()) { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 @Composable
